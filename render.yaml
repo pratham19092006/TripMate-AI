@@ -73,6 +73,17 @@ services:
     staticPublishPath: dist
 
     envVars:
-      - key: VITE_API_BASE_URL
-        value: https://tripmate-ai-api-wabp.onrender.com
+      - key: PYTHON_VERSION
+        value: 3.13.1
 
+      - key: DATABASE_URL
+        value: sqlite:////tmp/tripmate.db
+
+      - key: FRONTEND_URL
+        value: https://tripmate-ai-web.onrender.com
+
+      - key: CORS_ORIGINS
+        value: https://tripmate-ai-web.onrender.com
+
+      - key: GEMINI_API_KEY
+        sync: false
