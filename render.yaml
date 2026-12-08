@@ -68,7 +68,7 @@ services:
     name: tripmate-ai-web
     runtime: static
     rootDir: frontend
-    buildCommand: npm install && npm run build
+    buildCommand: npm ci --include=dev && npm run build
     staticPublishPath: dist
 
     envVars:
