@@ -1,0 +1,60 @@
+:root {
+  /* Brand */
+  --color-brand-primary: #5b46f6;
+  --color-brand-primary-hover: #4c38e0;
+  --color-brand-tint: #f1eeff;
+  --color-brand-tint-border: #ddd6fe;
+
+  /* Surfaces & Canvas */
+  --color-bg-canvas: #f5f6fa;
+  --color-bg-surface: #ffffff;
+  --color-bg-subtle: #f8fafc;
+  --color-bg-hero-scrim: linear-gradient(
+    90deg,
+    rgba(15, 23, 42, 0.72) 0%,
+    rgba(15, 23, 42, 0.36) 62%,
+    rgba(15, 23, 42, 0.16) 100%
+  );
+
+  /* Borders */
+  --color-border-default: #e5e7eb;
+  --color-border-input: #e2e8f0;
+  --color-border-focus: #5b46f6;
+
+  /* Text */
+  --color-text-primary: #111827;
+  --color-text-secondary: #64748b;
+  --color-text-muted: #94a3b8;
+  --color-text-inverse: #ffffff;
+
+  /* Semantic */
+  --color-success-bg: #ecfdf5;
+  --color-success-border: #bbf7d0;
+  --color-success-text: #15803d;
+  --color-success-dot: #22c55e;
+
+  --color-error-bg: #fef2f2;
+  --color-error-border: #fecaca;
+  --color-error-text: #b91c1c;
+
+  --color-warning-bg: #fffbeb;
+  --color-warning-border: #fde68a;
+  --color-warning-text: #b45309;
+
+  /* Typography */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+
+  /* Radii */
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-pill: 9999px;
+
+  /* Shadows */
+  --shadow-card: 0 4px 20px rgba(15, 23, 42, 0.05);
+  --shadow-card-elevated: 0 14px 40px rgba(15, 23, 42, 0.08);
+  --shadow-button: 0 4px 12px rgba(91, 70, 246, 0.24);
+}
+

@@ -1,0 +1,6 @@
+# Generated TypeScript build files
+*.tsbuildinfo
+
+# Build output
+build/
+dist/
