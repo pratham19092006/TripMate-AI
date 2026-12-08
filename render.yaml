@@ -1,77 +1,102 @@
-# Render Blueprint for TripMate AI (FastAPI backend + React/Vite static frontend)
+
+# TripMate AI - Render Free Tier Deployment
+# Backend: FastAPI (Python)
+# Frontend: React + Vite (Static Site)
 #
-# Notes:
-# - Persistent Disk (/var/data) requires a Render paid Web Service plan (Starter or higher).
-#   If testing temporarily on Render Free tier without a disk, remove the `disk:` block below
-#   and set DATABASE_URL=sqlite:////tmp/tripmate.db (ephemeral across restarts/redeploys).
-# - Keep backend uvicorn at `--workers 1` for SQLite WAL safety and in-memory cache/rate-limit consistency.
+# IMPORTANT:
+# Free web services have ephemeral filesystems.
+# SQLite data stored in /tmp can be lost after restarts or redeployments.
+# Upgrade the backend and configure a persistent disk before production use.
 
 services:
+  # -----------------------------------------------
+  # BACKEND - FastAPI
+  # -----------------------------------------------
   - type: web
     name: tripmate-ai-api
     runtime: python
     rootDir: backend
-    plan: starter
+    plan: free
+
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+
     healthCheckPath: /api/health
-    disk:
-      name: tripmate-sqlite-data
-      mountPath: /var/data
-      sizeGB: 1
+
     envVars:
       - key: PYTHON_VERSION
         value: "3.12.8"
+
       - key: ENVIRONMENT
         value: production
+
       - key: LOG_LEVEL
         value: INFO
+
+      # Temporary SQLite storage for Free Tier
       - key: DATABASE_URL
-        value: sqlite:////var/data/tripmate.db
+        value: sqlite:////tmp/tripmate.db
+
+      # Frontend service hostname
       - key: FRONTEND_URL
         fromService:
           type: web
           name: tripmate-ai-web
           property: host
+
       - key: CORS_ORIGINS
         value: "[]"
+
+      # LLM providers
       - key: GEMINI_API_KEY
         sync: false
-      - key: GROQ_API_KEY
-        sync: false
+
       - key: OPENROUTER_API_KEY
         sync: false
-      - key: GEOAPIFY_API_KEY
+
+      # Optional providers
+      - key: GROQ_API_KEY
         sync: false
+
       - key: HEIGIT_API_KEY
         sync: false
 
+  # -----------------------------------------------
+  # FRONTEND - React + Vite
+  # -----------------------------------------------
   - type: web
     name: tripmate-ai-web
     runtime: static
+
     rootDir: frontend
+
     buildCommand: npm ci && npm run build
     staticPublishPath: dist
-    headers:
-      - path: /*
-        name: X-Content-Type-Options
-        value: nosniff
-      - path: /*
-        name: X-Frame-Options
-        value: DENY
-      - path: /*
-        name: Referrer-Policy
-        value: strict-origin-when-cross-origin
-    routes:
-      - type: rewrite
-        source: /*
-        destination: /index.html
+
     envVars:
       - key: NODE_VERSION
         value: "20"
+
       - key: VITE_API_BASE_URL
         fromService:
           type: web
           name: tripmate-ai-api
           property: host
 
+    headers:
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
