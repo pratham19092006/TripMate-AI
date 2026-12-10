@@ -36,7 +36,6 @@ import {
 import { Badge, type BadgeVariant } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Card, StatTile } from "./ui/Card";
-import { DestinationVisual } from "./ui/DestinationVisual";
 
 interface TravelDashboardProps {
   activeProfile: UserTravelProfile | null;
@@ -644,20 +643,14 @@ export const TravelDashboard: React.FC<TravelDashboardProps> = ({
                     className="tm-visual-card"
                     data-testid={`dashboard-rec-${dest.destination}`}
                   >
-                    <DestinationVisual
-                      destination={dest.destination}
-                      subtitle={dest.country_or_region}
-                      badgeText={`${dest.match_score}% Match`}
-                      height={112}
-                    />
                     <div className="tm-visual-card__body">
                       <div className="tm-item-card__top">
-                        <strong className="tm-item-card__title">
-                          <MapPin size={14} color="#5B46F6" style={{ verticalAlign: "text-bottom", marginRight: 4 }} />
-                          {dest.destination}{" "}
-                          <span style={{ fontWeight: 500, color: "var(--color-text-secondary)", fontSize: "0.8rem" }}>
-                            ({dest.country_or_region})
+                        <strong className="tm-place-title-rich">
+                          <span className="tm-place-pin" aria-hidden="true">
+                            <MapPin size={14} />
                           </span>
+                          <span>{dest.destination}</span>
+                          <span className="tm-place-region">{dest.country_or_region}</span>
                         </strong>
                         <Badge variant={dest.match_score >= 70 ? "success" : "violet"}>
                           {dest.match_score}% Match
@@ -701,18 +694,9 @@ export const TravelDashboard: React.FC<TravelDashboardProps> = ({
         {/* 4. Interactive Selected Trip Overview */}
         {tripOverview && (
           <Card>
-            <DestinationVisual
-              destination={tripOverview.destination}
-              subtitle={`${tripOverview.source} → ${tripOverview.destination} · ${tripOverview.departureDate} to ${tripOverview.returnDate}`}
-              badgeText={`v${tripOverview.activeVersionNumber} of ${tripOverview.totalVersions}`}
-              height={138}
-            />
-            <div className="tm-profile-header" data-testid="dashboard-trip-overview" style={{ marginTop: 14 }}>
+            <div className="tm-profile-header" data-testid="dashboard-trip-overview">
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <h3 className="tm-results-header__title" style={{ fontSize: "1.2rem" }}>
-                    Trip Overview: {tripOverview.source} → {tripOverview.destination}
-                  </h3>
                   <Badge variant={statusBadgeMeta(tripOverview.status).variant}>
                     {statusBadgeMeta(tripOverview.status).label}
                   </Badge>
@@ -720,10 +704,23 @@ export const TravelDashboard: React.FC<TravelDashboardProps> = ({
                     v{tripOverview.activeVersionNumber} of {tripOverview.totalVersions}
                   </Badge>
                 </div>
-                <p className="tm-note-text" style={{ marginTop: 4 }}>
-                  {tripOverview.departureDate} to {tripOverview.returnDate} ·{" "}
-                  {tripOverview.tripDurationDays} day(s) · {tripOverview.travelers} traveler(s) ·{" "}
-                  {tripOverview.summaryText}
+                <h3 className="tm-route-headline" style={{ fontSize: "1.3rem" }}>
+                  <span className="tm-route-headline__origin">{tripOverview.source}</span>
+                  <span className="tm-route-headline__arrow" aria-hidden="true">
+                    <ArrowRight size={14} />
+                  </span>
+                  <span className="tm-route-headline__dest">{tripOverview.destination}</span>
+                </h3>
+                <p className="tm-route-meta-row" style={{ marginTop: 4 }}>
+                  <span className="tm-route-meta-item tabular-nums">
+                    <CalendarDays size={14} color="#5B46F6" />
+                    {tripOverview.departureDate} to {tripOverview.returnDate}
+                  </span>
+                  <span>•</span>
+                  <span>
+                    {tripOverview.tripDurationDays} day(s) · {tripOverview.travelers} traveler(s) ·{" "}
+                    {tripOverview.summaryText}
+                  </span>
                 </p>
               </div>
 

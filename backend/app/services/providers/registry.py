@@ -35,12 +35,13 @@ _DEFAULT_PROVIDER_DEFINITIONS: tuple[ProviderDefinition, ...] = (
     # ==========================================
     ProviderDefinition(
         provider_id="serpapi",
-        display_name="SerpApi (Google Flights)",
+        display_name="SerpApi (Google Flights & Hotels)",
         category=ProviderCategory.FLIGHTS,
+        secondary_categories=(ProviderCategory.HOTELS_AND_PLACES,),
         required_env_vars=("SERPAPI_API_KEY",),
         priority=10,
         timeout_seconds=12.0,
-        capabilities=("flight_search", "fare_comparison"),
+        capabilities=("flight_search", "fare_comparison", "hotel_search", "live_hotel_pricing"),
     ),
     ProviderDefinition(
         provider_id="duffel",
@@ -122,12 +123,13 @@ _DEFAULT_PROVIDER_DEFINITIONS: tuple[ProviderDefinition, ...] = (
     ),
     ProviderDefinition(
         provider_id="apify",
-        display_name="Apify Bus Actors",
+        display_name="Apify Actors",
         category=ProviderCategory.BUSES,
+        secondary_categories=(ProviderCategory.HOTELS_AND_PLACES,),
         required_env_vars=("APIFY_API_TOKEN",),
         priority=20,
         timeout_seconds=20.0,
-        capabilities=("bus_search_actors", "fallback_bus_scraping"),
+        capabilities=("bus_search_actors", "fallback_bus_scraping", "hotel_search_actors"),
     ),
     ProviderDefinition(
         provider_id="transitland",
@@ -147,7 +149,7 @@ _DEFAULT_PROVIDER_DEFINITIONS: tuple[ProviderDefinition, ...] = (
         display_name="Geoapify Places",
         category=ProviderCategory.HOTELS_AND_PLACES,
         required_env_vars=("GEOAPIFY_API_KEY",),
-        priority=10,
+        priority=30,
         timeout_seconds=10.0,
         capabilities=("places_search", "accommodation_pois", "geocoding"),
     ),

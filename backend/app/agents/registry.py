@@ -17,6 +17,7 @@ from app.agents.models import (
 )
 from app.agents.train_research import TrainResearchAgent
 from app.agents.validation_consistency import ValidationConsistencyAgent
+from app.services.providers import ProviderCategory, get_provider_registry
 from app.services.routing import BaseRoutingAdapter, get_routing_adapter
 from app.services.weather import BaseWeatherAdapter, get_weather_adapter
 
@@ -81,10 +82,15 @@ def _create_default_weather_adapter() -> Optional[BaseWeatherAdapter]:
 
 def _create_default_routing_adapter() -> Optional[BaseRoutingAdapter]:
     try:
-        return get_routing_adapter("heigit")
+        reg = get_provider_registry()
+        for candidate in reg.get_fallback_candidates(ProviderCategory.MAPS_AND_ROUTING):
+            try:
+                return get_routing_adapter(candidate.provider_id, registry=reg)
+            except Exception:
+                continue
     except Exception as exc:
-        logger.warning("Could not initialize default HeiGIT routing adapter: %s", type(exc).__name__)
-        return None
+        logger.warning("Could not initialize default routing adapter: %s", type(exc).__name__)
+    return None
 
 
 def _create_default_llm_gateway() -> Any:

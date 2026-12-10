@@ -107,8 +107,9 @@ def test_one_way_and_round_trip_search_stops_on_first_offer_provider():
     assert rt_research["primary_provider"] == "serpapi"
     assert rt_research["providers_queried"] == ["serpapi"]
     assert len(rt_research["offers"]) == 1
+    assert len(rt_research["return_offers"]) == 1
     assert rt_research["offers"][0]["retrieved_at"] is not None
-    assert called_hosts == ["serpapi.com"]  # Did not unnecessarily call Duffel, OAG, Aviationstack, or OpenSky
+    assert set(called_hosts) == {"serpapi.com"}  # Did not unnecessarily call Duffel, OAG, Aviationstack, or OpenSky
 
     # Snapshot validation on updated TripState
     snapshot = TripStateSnapshot.model_validate({**rt_state, **rt_out.state_updates})
@@ -179,7 +180,12 @@ def test_controlled_fallback_from_serpapi_to_duffel_and_secret_redaction():
     assert research["offers"][0]["total_price"] == 11200.0
 
     # Ensure OpenSky / OAG were never called when Duffel succeeded
-    assert called_paths == ["serpapi.com/search.json", "api.duffel.com/air/offer_requests"]
+    assert len(research["return_offers"]) == 1
+    assert called_paths == [
+        "serpapi.com/search.json",
+        "api.duffel.com/air/offer_requests",
+        "api.duffel.com/air/offer_requests",
+    ]
 
     # Ensure secrets never appear in outputs
     serialized = out.model_dump_json()
@@ -261,4 +267,199 @@ def test_all_providers_fail_missing_credentials_skip_and_invalid_airport():
     assert timeout_out.state_updates["flight_research"]["search_status"] == "failed"
     assert timeout_out.state_updates["flight_research"]["offers"] == []
     assert len(timeout_out.state_updates["flight_research"]["provider_errors"]) >= 2
+
+
+def test_independent_outbound_empty_return_offers_and_parallel_schedule_fallback_dedup():
+    reg = _all_flight_secrets_registry()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        # Outbound (DEL->GOI) commercial offers are empty/failed; Return (GOI->DEL) SerpApi offer succeeds!
+        if host == "serpapi.com":
+            dep = request.url.params.get("departure_id")
+            if dep == "DEL":
+                return httpx.Response(200, json={"best_flights": [], "other_flights": []})
+            return httpx.Response(
+                200,
+                json={
+                    "best_flights": [
+                        {
+                            "price": 7500,
+                            "total_duration": 145,
+                            "flights": [
+                                {
+                                    "airline": "IndiGo",
+                                    "flight_number": "6E-555",
+                                    "departure_airport": {"id": "GOI", "time": "2026-12-24 18:00"},
+                                    "arrival_airport": {"id": "DEL", "time": "2026-12-24 20:25"},
+                                }
+                            ],
+                        }
+                    ]
+                },
+            )
+        if host == "api.duffel.com":
+            return httpx.Response(201, json={"data": {"id": "orq_empty", "offers": []}})
+        # Parallel schedule fallback for outbound (DEL->GOI) across OAG and Aviationstack with duplicate 6E-101
+        if host == "api.oag.com" and request.url.path == "/flight-instances":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "carrier": "6E",
+                            "flightNumber": 101,
+                            "flightType": "Scheduled",
+                            "departure": {"airport": "DEL", "local": {"date": "2026-12-20", "time": "0700"}},
+                            "arrival": {"airport": "GOI", "local": {"date": "2026-12-20", "time": "0930"}},
+                        }
+                    ]
+                },
+            )
+        if host == "api.aviationstack.com":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "flight_status": "scheduled",
+                            "airline": {"iata": "6E", "name": "IndiGo"},
+                            "flight": {"iata": "6E101"},
+                            "departure": {"iata": "DEL", "scheduled": "2026-12-20T07:00:00"},
+                            "arrival": {"iata": "GOI", "scheduled": "2026-12-20T09:30:00"},
+                        },
+                        {
+                            "flight_status": "scheduled",
+                            "airline": {"iata": "UK", "name": "Vistara"},
+                            "flight": {"iata": "UK845"},
+                            "departure": {"iata": "DEL", "scheduled": "2026-12-20T14:00:00"},
+                            "arrival": {"iata": "GOI", "scheduled": "2026-12-20T16:30:00"},
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    agent = FlightResearchAgent(provider_registry=reg, transport=httpx.MockTransport(handler))
+    out = asyncio.run(agent.execute(_base_state(include_return=True)))
+    assert out.status == AgentStatus.COMPLETED
+    fr = out.state_updates["flight_research"]
+    assert fr["offers"] == []
+    assert len(fr["return_offers"]) == 1
+    assert fr["return_offers"][0]["total_price"] == 7500.0
+    # Outbound schedule fallback merged OAG + Aviationstack in parallel and deduplicated duplicate 6E101/101
+    assert len(fr["schedules"]) >= 2
+    assert any(s["provider_id"] == "aviationstack" for s in fr["schedules"])
+    assert any(s["provider_id"] == "oag" for s in fr["schedules"])
+    assert any("non-priced" in w for w in fr["warnings"])
+
+
+def test_serpapi_runs_two_independent_one_way_searches_and_never_copies_prices() -> None:
+    """Outbound and return run independent type=2 searches; fallback only triggers on 0 priced offers."""
+    reg = _all_flight_secrets_registry()
+    serpapi_calls: list[dict[str, str]] = []
+    schedule_calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "serpapi.com/search.json" in url:
+            params = dict(request.url.params)
+            serpapi_calls.append(params)
+            assert params.get("type") == "2"
+            assert "return_date" not in params
+            assert params.get("gl") == "in"
+            assert params.get("hl") == "en"
+            assert params.get("currency") == "INR"
+            assert params.get("travel_class") == "1"
+            if params.get("departure_id") == "DEL" and params.get("arrival_id") == "GOI":
+                return httpx.Response(
+                    200,
+                    json={
+                        "best_flights": [
+                            {
+                                "price": 6200,
+                                "total_duration": 150,
+                                "flights": [
+                                    {
+                                        "airline": "IndiGo",
+                                        "flight_number": "6E 201",
+                                        "departure_airport": {"id": "DEL", "time": "2026-12-20 06:00"},
+                                        "arrival_airport": {"id": "GOI", "time": "2026-12-20 08:30"},
+                                    }
+                                ],
+                            }
+                        ],
+                        "other_flights": [
+                            {
+                                "price": 5100,
+                                "total_duration": 165,
+                                "flights": [
+                                    {
+                                        "airline": "Air India Express",
+                                        "flight_number": "IX 1247",
+                                        "departure_airport": {"id": "DEL", "time": "2026-12-20 10:00"},
+                                        "arrival_airport": {"id": "GOI", "time": "2026-12-20 12:45"},
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                )
+            if params.get("departure_id") == "GOI" and params.get("arrival_id") == "DEL":
+                return httpx.Response(
+                    200,
+                    json={
+                        "best_flights": [
+                            {
+                                "price": 8900,
+                                "total_duration": 155,
+                                "flights": [
+                                    {
+                                        "airline": "Vistara",
+                                        "flight_number": "UK 846",
+                                        "departure_airport": {"id": "GOI", "time": "2026-12-25 18:00"},
+                                        "arrival_airport": {"id": "DEL", "time": "2026-12-25 20:35"},
+                                    }
+                                ],
+                            }
+                        ],
+                        "other_flights": [
+                            {
+                                "price": 7400,
+                                "total_duration": 170,
+                                "flights": [
+                                    {
+                                        "airline": "Air India Express",
+                                        "flight_number": "IX 1219",
+                                        "departure_airport": {"id": "GOI", "time": "2026-12-25 21:00"},
+                                        "arrival_airport": {"id": "DEL", "time": "2026-12-25 23:50"},
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                )
+        if "oag.com" in url or "aviationstack.com" in url:
+            schedule_calls.append(url)
+            return httpx.Response(200, json={"data": []})
+        return httpx.Response(404)
+
+    agent = FlightResearchAgent(provider_registry=reg, transport=httpx.MockTransport(handler))
+    out = asyncio.run(agent.execute(_base_state(include_return=True)))
+    assert out.status == AgentStatus.COMPLETED
+    fr = out.state_updates["flight_research"]
+
+    # Both legs queried sequentially as independent type=2 one-way calls
+    assert len(serpapi_calls) == 2
+    assert serpapi_calls[0]["departure_id"] == "DEL"
+    assert serpapi_calls[1]["departure_id"] == "GOI"
+
+    # Both legs returned their own distinct one-way prices, sorted lowest-first
+    assert [o["total_price"] for o in fr["offers"]] == [5100.0, 6200.0]
+    assert [o["total_price"] for o in fr["return_offers"]] == [7400.0, 8900.0]
+    assert fr["offers"][0]["total_price"] != fr["return_offers"][0]["total_price"]
+
+    # OAG / Aviationstack were NOT called because both legs had >0 priced offers
+    assert schedule_calls == []
+
 

@@ -549,3 +549,78 @@ def test_final_response_preserves_init_only_and_api_routes_and_conditional_topol
         assert client.get(f"/api/trips/{rid}").status_code == 200
     finally:
         app.dependency_overrides.clear()
+
+
+def test_transport_options_rank_available_first_and_push_unavailable_last():
+    req = _sample_request(transport=TransportPreference.ANY, include_hotels=False)
+    state = run_initial_trip_graph(req)
+    dep_iso = req.departure_date.isoformat()
+    ret_iso = req.return_date.isoformat() if req.return_date else dep_iso
+
+    state["flight_research"] = {
+        "search_status": "completed",
+        "primary_provider": "serpapi",
+        "origin_iata": "DEL",
+        "destination_iata": "GOI",
+        "return_date": ret_iso,
+        "offers": [
+            {
+                "provider_id": "serpapi",
+                "total_price": 7800.0,
+                "currency": "INR",
+                "segments": [{"carrier_name": "IndiGo", "flight_number": "6E-101", "origin_iata": "DEL", "destination_iata": "GOI"}],
+            }
+        ],
+        "return_offers": [
+            {
+                "provider_id": "serpapi",
+                "total_price": 7400.0,
+                "currency": "INR",
+                "segments": [{"carrier_name": "Akasa", "flight_number": "QP-202", "origin_iata": "GOI", "destination_iata": "DEL"}],
+            }
+        ],
+        "schedules": [
+            {
+                "provider_id": "aviationstack",
+                "flight_number": "6E-999",
+                "origin_iata": "GOI",
+                "destination_iata": "DEL",
+            }
+        ],
+    }
+    state["train_research"] = {
+        "search_status": "completed",
+        "primary_provider": "railcore",
+        "origin_station": "NDLS",
+        "destination_station": "MAO",
+        "journey_date": dep_iso,
+        "return_journey_date": ret_iso,
+        "schedules": [
+            {"provider_id": "railcore", "train_number": "12001", "train_name": "Full Exp"},
+            {"provider_id": "railcore", "train_number": "12432", "train_name": "Waitlist Exp"},
+            {"provider_id": "railcore", "train_number": "12951", "train_name": "Confirmed Rajdhani"},
+            {"provider_id": "railcore", "train_number": "12999", "train_name": "Unpriced Special"},
+        ],
+        "availability": [
+            {"provider_id": "railcore", "train_number": "12001", "travel_class": "SL", "status": "NOT AVAILABLE", "availability_text": "NOT AVAILABLE"},
+            {"provider_id": "railcore", "train_number": "12432", "travel_class": "3A", "status": "WL 12", "availability_text": "WL 12"},
+            {"provider_id": "railcore", "train_number": "12951", "travel_class": "3A", "status": "AVAILABLE", "availability_text": "AVAILABLE-0015"},
+        ],
+        "fares": [
+            {"provider_id": "railcore", "train_number": "12001", "travel_class": "SL", "total_fare": 450.0, "currency": "INR"},
+            {"provider_id": "railcore", "train_number": "12432", "travel_class": "3A", "total_fare": 900.0, "currency": "INR"},
+            {"provider_id": "railcore", "train_number": "12951", "travel_class": "3A", "total_fare": 1450.0, "currency": "INR"},
+        ],
+    }
+
+    out = asyncio.run(FinalResponseAgent().execute(state))
+    assert out.status == AgentStatus.COMPLETED
+    opts = out.state_updates["final_response"]["transport"]["options"]
+    titles = [o["title"] for o in opts]
+
+    # Confirmed available train (12951, ₹1450) beats WL (12432, ₹900) and NOT AVAILABLE (12001, ₹450)
+    assert titles.index("Train 12951 Confirmed Rajdhani") < titles.index("Train 12432 Waitlist Exp")
+    assert titles.index("Train 12432 Waitlist Exp") < titles.index("Train 12001 Full Exp")
+    # Unpriced options ("Unavailable" fare: 12999 and schedule 6E-999) come strictly AFTER all priced options
+    assert titles.index("Train 12001 Full Exp") < titles.index("Train 12999 Unpriced Special")
+    assert titles.index("Train 12001 Full Exp") < titles.index("Schedule 6E-999")

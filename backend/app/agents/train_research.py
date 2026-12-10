@@ -1,3 +1,4 @@
+import asyncio
 import re
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional
@@ -12,6 +13,7 @@ from app.services.providers import (
     ProviderRegistry,
     get_provider_registry,
 )
+from app.services.transport_ranking import classify_availability_status, normalize_positive_price
 from app.services.trains import get_train_adapter
 from app.services.trains.base import BaseTrainAdapter
 from app.services.trains.models import (
@@ -96,6 +98,30 @@ def _sanitize_message(message: str) -> str:
     return _SECRET_QUERY_RE.sub(r"\1=[REDACTED]", message)
 
 
+def _resolve_candidate_classes(
+    available_classes: List[str],
+    requested_class: str,
+    explicit_class: bool,
+) -> List[str]:
+    """Order candidate classes from provider metadata without hardcoding specific trains."""
+    cleaned: List[str] = []
+    for raw in available_classes:
+        tok = str(raw).strip().upper()
+        if tok in _VALID_CLASSES and tok not in cleaned:
+            cleaned.append(tok)
+
+    if not cleaned:
+        return [requested_class]
+    if requested_class in cleaned:
+        ordered = [requested_class]
+        if not explicit_class:
+            ordered.extend(c for c in cleaned if c != requested_class)
+        return ordered
+    # Requested class isn't carried by this train (e.g. Shatabdi/Vande Bharat CC/EC):
+    # use the train's actual available classes rather than forcing an invalid lookup.
+    return cleaned
+
+
 class TrainResearchAgent(BaseAgent):
     """Operational Train Research Agent integrating RailCore and RailRadar adapters."""
 
@@ -169,10 +195,17 @@ class TrainResearchAgent(BaseAgent):
             raise ValueError("Origin and destination railway station codes must differ.")
 
         journey_date = date.fromisoformat(str(state["departure_date"]))
+        raw_return = state.get("return_date")
+        return_journey_date = (
+            date.fromisoformat(str(raw_return)) if raw_return else None
+        )
+        if return_journey_date is not None and return_journey_date < journey_date:
+            return_journey_date = None
         travelers = int(state["travelers"])
         if travelers < 1:
             raise ValueError("Traveler count must be at least 1.")
 
+        explicit_class = bool(state.get("train_class"))
         travel_class = str(state.get("train_class") or "3A").strip().upper()
         if travel_class not in _VALID_CLASSES:
             raise ValueError(
@@ -284,106 +317,174 @@ class TrainResearchAgent(BaseAgent):
         live_status_records: List[TrainLiveStatusRecord] = []
         station_records: List[StationInfoRecord] = []
 
-        # 2. Enrich top matching trains without duplicate calls
-        top_trains = schedules[: self._max_trains_to_enrich]
+        async def _enrich_leg_trains(
+            leg_scheds: List[TrainScheduleRecord],
+            leg_orig: str,
+            leg_dest: str,
+            leg_date: date,
+            *,
+            include_schedule_details: bool,
+            include_live_status: bool,
+        ) -> tuple[List[TrainAvailabilityRecord], List[TrainFareRecord]]:
+            leg_avail: List[TrainAvailabilityRecord] = []
+            leg_fares: List[TrainFareRecord] = []
+            max_probe_trains = max(self._max_trains_to_enrich, 6)
+            found_confirmed_priced = False
+
+            for idx, train in enumerate(leg_scheds):
+                if idx >= max_probe_trains:
+                    break
+                if idx >= self._max_trains_to_enrich and found_confirmed_priced:
+                    break
+
+                tnum = train.train_number
+                if not tnum:
+                    continue
+
+                if include_schedule_details and not train.stops:
+                    for adapter in self._ordered_for_capability(
+                        adapters, TrainCapability.TRAIN_SCHEDULES, primary_provider
+                    ):
+                        pid = adapter.provider.provider_id
+                        mark_queried(pid)
+                        try:
+                            detailed = await adapter.get_train_schedule(
+                                TrainScheduleQuery(train_number=tnum, journey_date=leg_date)
+                            )
+                            if detailed.stops:
+                                leg_scheds[idx] = train.model_copy(update={"stops": detailed.stops})
+                            break
+                        except ProviderError as exc:
+                            self._record_provider_error(
+                                provider_errors, warnings, pid, TrainCapability.TRAIN_SCHEDULES, exc
+                            )
+
+                candidate_classes = _resolve_candidate_classes(
+                    train.available_classes, travel_class, explicit_class
+                )
+                train_avail_records: List[TrainAvailabilityRecord] = []
+                checked_classes: set[str] = set()
+                preferred_class: Optional[str] = None
+                avail_adapters = self._ordered_for_capability(
+                    adapters, TrainCapability.SEAT_AVAILABILITY, primary_provider
+                )
+
+                for cls_candidate in candidate_classes[:3]:
+                    if cls_candidate in checked_classes:
+                        continue
+                    checked_classes.add(cls_candidate)
+                    fetched_cls: List[TrainAvailabilityRecord] = []
+                    for adapter in avail_adapters:
+                        pid = adapter.provider.provider_id
+                        mark_queried(pid)
+                        try:
+                            avail = await adapter.check_seat_availability(
+                                TrainAvailabilityQuery(
+                                    train_number=tnum,
+                                    origin_station=leg_orig,
+                                    destination_station=leg_dest,
+                                    journey_date=leg_date,
+                                    travel_class=cls_candidate,
+                                    quota=quota,
+                                )
+                            )
+                            if avail:
+                                fetched_cls = avail
+                                break
+                        except ProviderError as exc:
+                            self._record_provider_error(
+                                provider_errors, warnings, pid, TrainCapability.SEAT_AVAILABILITY, exc
+                            )
+                    if fetched_cls:
+                        for rec in fetched_cls:
+                            train_avail_records.append(rec)
+                            if rec.travel_class:
+                                checked_classes.add(str(rec.travel_class).strip().upper())
+                        best_in_train = next(
+                            (
+                                rec
+                                for rec in train_avail_records
+                                if classify_availability_status(rec.availability_text or rec.status)
+                                in ("available", "rac")
+                            ),
+                            None,
+                        )
+                        if best_in_train is not None:
+                            preferred_class = (
+                                str(best_in_train.travel_class).strip().upper()
+                                if best_in_train.travel_class
+                                else cls_candidate
+                            )
+                            break
+
+                leg_avail.extend(train_avail_records)
+                if preferred_class is None:
+                    preferred_class = candidate_classes[0]
+
+                train_fare_records: List[TrainFareRecord] = []
+                for adapter in self._ordered_for_capability(
+                    adapters, TrainCapability.FARES, primary_provider
+                ):
+                    pid = adapter.provider.provider_id
+                    mark_queried(pid)
+                    try:
+                        fares = await adapter.get_fare_estimate(
+                            TrainFareQuery(
+                                train_number=tnum,
+                                origin_station=leg_orig,
+                                destination_station=leg_dest,
+                                travel_class=preferred_class,
+                                quota=quota,
+                            )
+                        )
+                        if fares:
+                            train_fare_records.extend(fares)
+                            break
+                    except ProviderError as exc:
+                        self._record_provider_error(
+                            provider_errors, warnings, pid, TrainCapability.FARES, exc
+                        )
+                leg_fares.extend(train_fare_records)
+
+                has_confirmed_seat = any(
+                    classify_availability_status(r.availability_text or r.status) == "available"
+                    for r in train_avail_records
+                )
+                has_valid_fare = any(
+                    normalize_positive_price(f.total_fare) is not None for f in train_fare_records
+                )
+                if has_confirmed_seat and has_valid_fare:
+                    found_confirmed_priced = True
+
+                if include_live_status:
+                    for adapter in self._ordered_for_capability(
+                        adapters, TrainCapability.LIVE_STATUS, primary_provider
+                    ):
+                        pid = adapter.provider.provider_id
+                        mark_queried(pid)
+                        try:
+                            live = await adapter.get_live_status(
+                                TrainLiveStatusQuery(train_number=tnum, journey_date=leg_date)
+                            )
+                            live_status_records.append(live)
+                            break
+                        except ProviderError as exc:
+                            self._record_provider_error(
+                                provider_errors, warnings, pid, TrainCapability.LIVE_STATUS, exc
+                            )
+
+            return leg_avail, leg_fares
+
+        # 2, 3, 3b. Run outbound enrichment, STATION_INFO, and return-leg search/enrichment in parallel
         include_live = bool(state.get("include_live_train_status")) or journey_date == date.today()
-
-        for idx, train in enumerate(top_trains):
-            tnum = train.train_number
-            if not tnum:
-                continue
-
-            # 2a. Detailed stops/schedule if not already included
-            if not train.stops:
-                for adapter in self._ordered_for_capability(
-                    adapters, TrainCapability.TRAIN_SCHEDULES, primary_provider
-                ):
-                    pid = adapter.provider.provider_id
-                    mark_queried(pid)
-                    try:
-                        detailed = await adapter.get_train_schedule(
-                            TrainScheduleQuery(train_number=tnum, journey_date=journey_date)
-                        )
-                        if detailed.stops:
-                            schedules[idx] = train.model_copy(update={"stops": detailed.stops})
-                        break
-                    except ProviderError as exc:
-                        self._record_provider_error(
-                            provider_errors, warnings, pid, TrainCapability.TRAIN_SCHEDULES, exc
-                        )
-
-            # 2b. Seat availability (RAC / WL / Available)
-            for adapter in self._ordered_for_capability(
-                adapters, TrainCapability.SEAT_AVAILABILITY, primary_provider
-            ):
-                pid = adapter.provider.provider_id
-                mark_queried(pid)
-                try:
-                    avail = await adapter.check_seat_availability(
-                        TrainAvailabilityQuery(
-                            train_number=tnum,
-                            origin_station=origin_station,
-                            destination_station=destination_station,
-                            journey_date=journey_date,
-                            travel_class=travel_class,
-                            quota=quota,
-                        )
-                    )
-                    if avail:
-                        availability_records.extend(avail)
-                        break
-                except ProviderError as exc:
-                    self._record_provider_error(
-                        provider_errors, warnings, pid, TrainCapability.SEAT_AVAILABILITY, exc
-                    )
-
-            # 2c. Fare estimates
-            for adapter in self._ordered_for_capability(
-                adapters, TrainCapability.FARES, primary_provider
-            ):
-                pid = adapter.provider.provider_id
-                mark_queried(pid)
-                try:
-                    fares = await adapter.get_fare_estimate(
-                        TrainFareQuery(
-                            train_number=tnum,
-                            origin_station=origin_station,
-                            destination_station=destination_station,
-                            travel_class=travel_class,
-                            quota=quota,
-                        )
-                    )
-                    if fares:
-                        fare_records.extend(fares)
-                        break
-                except ProviderError as exc:
-                    self._record_provider_error(
-                        provider_errors, warnings, pid, TrainCapability.FARES, exc
-                    )
-
-            # 2d. Live train status (for today's departures or when explicitly requested)
-            if include_live:
-                for adapter in self._ordered_for_capability(
-                    adapters, TrainCapability.LIVE_STATUS, primary_provider
-                ):
-                    pid = adapter.provider.provider_id
-                    mark_queried(pid)
-                    try:
-                        live = await adapter.get_live_status(
-                            TrainLiveStatusQuery(train_number=tnum, journey_date=journey_date)
-                        )
-                        live_status_records.append(live)
-                        break
-                    except ProviderError as exc:
-                        self._record_provider_error(
-                            provider_errors, warnings, pid, TrainCapability.LIVE_STATUS, exc
-                        )
-
-        # 3. Station info strictly via STATION_INFO-capable providers (e.g., RailRadar)
         station_adapters = self._ordered_for_capability(
             adapters, TrainCapability.STATION_INFO, None
         )
-        if station_adapters:
+
+        async def _fetch_station_info() -> List[StationInfoRecord]:
+            if not station_adapters:
+                warnings.append("No STATION_INFO-capable train provider available; skipped station board.")
+                return []
             for adapter in station_adapters:
                 pid = adapter.provider.provider_id
                 mark_queried(pid)
@@ -391,16 +492,67 @@ class TrainResearchAgent(BaseAgent):
                     st_info = await adapter.get_station_info(
                         StationInfoQuery(station_code=origin_station)
                     )
-                    station_records.extend(st_info)
-                    break
+                    return list(st_info)
                 except ProviderError as exc:
                     self._record_provider_error(
                         provider_errors, warnings, pid, TrainCapability.STATION_INFO, exc
                     )
-        else:
-            warnings.append("No STATION_INFO-capable train provider available; skipped station board.")
+            return []
 
-        if not schedules:
+        async def _fetch_return_leg() -> tuple[List[TrainScheduleRecord], List[TrainAvailabilityRecord], List[TrainFareRecord]]:
+            if return_journey_date is None:
+                return [], [], []
+            ret_route_query = TrainRouteQuery(
+                origin_station=destination_station,
+                destination_station=origin_station,
+                journey_date=return_journey_date,
+                quota=quota,
+            )
+            ret_scheds: List[TrainScheduleRecord] = []
+            for adapter in self._ordered_for_capability(
+                adapters, TrainCapability.TRAIN_SEARCH, primary_provider
+            ):
+                pid = adapter.provider.provider_id
+                mark_queried(pid)
+                try:
+                    found_ret = await adapter.search_trains_between_stations(ret_route_query)
+                    if found_ret:
+                        ret_scheds = found_ret
+                        break
+                except ProviderError as exc:
+                    self._record_provider_error(
+                        provider_errors, warnings, pid, TrainCapability.TRAIN_SEARCH, exc
+                    )
+            if not ret_scheds:
+                return [], [], []
+            ret_avail, ret_fares = await _enrich_leg_trains(
+                ret_scheds,
+                destination_station,
+                origin_station,
+                return_journey_date,
+                include_schedule_details=False,
+                include_live_status=False,
+            )
+            return ret_scheds, ret_avail, ret_fares
+
+        (availability_records, fare_records), station_records, (
+            return_schedules,
+            return_availability_records,
+            return_fares,
+        ) = await asyncio.gather(
+            _enrich_leg_trains(
+                schedules,
+                origin_station,
+                destination_station,
+                journey_date,
+                include_schedule_details=True,
+                include_live_status=include_live,
+            ),
+            _fetch_station_info(),
+            _fetch_return_leg(),
+        )
+
+        if not schedules and not return_schedules:
             search_status = "no_results"
         elif provider_errors:
             search_status = "partial_failure"
@@ -412,13 +564,17 @@ class TrainResearchAgent(BaseAgent):
             origin_station=origin_station,
             destination_station=destination_station,
             journey_date=journey_date.isoformat(),
+            return_journey_date=return_journey_date.isoformat() if return_journey_date else None,
             travel_class=travel_class,
             quota=quota,
             searched_at=searched_at,
             primary_provider=primary_provider,
             schedules=schedules,
+            return_schedules=return_schedules,
             availability=availability_records,
+            return_availability=return_availability_records,
             fares=fare_records,
+            return_fares=return_fares,
             live_statuses=live_status_records,
             stations=station_records,
             providers_queried=providers_queried,

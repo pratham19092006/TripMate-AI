@@ -13,11 +13,19 @@ import { NaturalLanguageTripAssistant } from "../src/components/NaturalLanguageT
 import { TripPlanResults } from "../src/components/TripPlanResults";
 import { CoordinateMap } from "../src/components/ui/CoordinateMap";
 import {
+  buildItineraryStopImageQuery,
   hasCachedImageError,
   isSafeMediaUrl,
   recordImageLoadStatus,
   resolveDestinationVisual,
 } from "../src/utils/destinationMedia";
+import {
+  computeOptionFare,
+  pickDefaultSelection,
+  recalculateBudgetForSelection,
+  sortTransportOptionsByAvailability,
+  splitTransportOptionsByDirection,
+} from "../src/utils/journeyOverview";
 import {
   createTravelProfile,
   deleteProfileTrip,
@@ -1429,7 +1437,8 @@ test("SavedTripsPanel renders empty states, trip cards, version badges, and sess
       onNavigateToPlanner: () => undefined,
     })
   );
-  assert.match(historyHtml, /Delhi \(DEL\) → Goa \(GOI\)/);
+  assert.match(historyHtml, /Delhi \(DEL\)[\s\S]*Goa \(GOI\)/);
+  assert.doesNotMatch(historyHtml, /tm-dest-cover/);
   assert.match(historyHtml, /v2 \(2 versions\)/);
   assert.match(historyHtml, /2026-12-20 to 2026-12-24/);
   assert.match(historyHtml, /Reopen Trip/);
@@ -2125,7 +2134,8 @@ test("TravelDashboard renders guest empty state, loading/error states, stats, re
   assert.match(fullDashHtml, /dashboard-status-chart/);
   assert.match(fullDashHtml, /Bali/);
   assert.match(fullDashHtml, /88% Match/);
-  assert.match(fullDashHtml, /Trip Overview: Delhi \(DEL\) → Goa \(GOI\)/);
+  assert.match(fullDashHtml, /Delhi \(DEL\)[\s\S]*Goa \(GOI\)/);
+  assert.doesNotMatch(fullDashHtml, /tm-dest-cover/);
   assert.match(fullDashHtml, /v2 of 2/);
   assert.match(fullDashHtml, /View Modification History \(1\)/);
   assert.match(fullDashHtml, /Transport &amp; Accommodation Summary/);
@@ -2774,4 +2784,473 @@ test("TravelPlanningForm hides form when results are active and shows Modify Tri
   assert.match(resultsOnlyHtml, /Plan Ready/);
   assert.match(resultsOnlyHtml, /Modify Trip/);
   assert.match(resultsOnlyHtml, /Plan New Trip/);
+});
+
+test("Journey Overview renders Outbound + Return cards, Transport switch controls, and recalculates Budget live", () => {
+  const resp = makeCompleteResponse();
+  resp.normalized_request.source = "Goa (GOI)";
+  resp.normalized_request.destination = "Mumbai (BOM)";
+  resp.normalized_request.departure_date = "2026-12-10";
+  resp.normalized_request.return_date = "2026-12-15";
+  resp.normalized_request.travelers = 2;
+  resp.normalized_request.total_budget = 60000;
+  resp.normalized_request.transport_preference = "flight";
+
+  if (resp.final_response) {
+    resp.final_response.transport.options = [
+      {
+        mode: "flight",
+        direction: "outbound",
+        journey_date: "2026-12-10",
+        title: "Flight IX-1052",
+        provider_id: "serpapi",
+        data_kind: "live_provider",
+        carrier_or_operator: "Air India Express",
+        service_number: "IX-1052",
+        route: "GOI -> BOM",
+        origin_name: "Dabolim Airport",
+        destination_name: "Chhatrapati Shivaji Maharaj Airport",
+        departure_time: "2026-12-10T14:15:00+05:30",
+        arrival_time: "2026-12-10T15:35:00+05:30",
+        duration_minutes: 80,
+        stops: 0,
+        price: 17826,
+        fare_basis: "total",
+        currency: "INR",
+        availability_status: null,
+        external_url: null,
+      },
+      {
+        mode: "flight",
+        direction: "outbound",
+        journey_date: "2026-12-10",
+        title: "Flight 6E-904",
+        provider_id: "serpapi",
+        data_kind: "live_provider",
+        carrier_or_operator: "IndiGo",
+        service_number: "6E-904",
+        route: "GOI -> BOM",
+        departure_time: "2026-12-10T18:00:00+05:30",
+        arrival_time: "2026-12-10T19:25:00+05:30",
+        duration_minutes: 85,
+        stops: 0,
+        price: 22400,
+        fare_basis: "total",
+        currency: "INR",
+        availability_status: null,
+        external_url: null,
+      },
+      {
+        mode: "flight",
+        direction: "return",
+        journey_date: "2026-12-15",
+        title: "Flight QP-1102",
+        provider_id: "serpapi",
+        data_kind: "live_provider",
+        carrier_or_operator: "Akasa Air",
+        service_number: "QP-1102",
+        route: "BOM -> GOI",
+        origin_name: "Chhatrapati Shivaji Maharaj Airport",
+        destination_name: "Dabolim Airport",
+        departure_time: "2026-12-15T18:40:00+05:30",
+        arrival_time: "2026-12-15T19:55:00+05:30",
+        duration_minutes: 75,
+        stops: 0,
+        price: 15700,
+        fare_basis: "total",
+        currency: "INR",
+        availability_status: null,
+        external_url: null,
+      },
+      {
+        mode: "flight",
+        direction: "return",
+        journey_date: "2026-12-15",
+        title: "Flight UK-842",
+        provider_id: "serpapi",
+        data_kind: "live_provider",
+        carrier_or_operator: "Air India",
+        service_number: "UK-842",
+        route: "BOM -> GOI",
+        departure_time: "2026-12-15T20:10:00+05:30",
+        arrival_time: "2026-12-15T21:30:00+05:30",
+        duration_minutes: 80,
+        stops: 0,
+        price: 30000,
+        fare_basis: "total",
+        currency: "INR",
+        availability_status: null,
+        external_url: null,
+      },
+    ];
+    resp.final_response.budget.total_estimated = 33526;
+    resp.final_response.budget.quoted_total = 33526;
+    resp.final_response.budget.user_budget = 60000;
+    resp.final_response.budget.budget_delta = 26474;
+    resp.final_response.budget.within_budget = true;
+    resp.final_response.budget.categories = [
+      {
+        category: "transport",
+        estimated_amount: 33526,
+        currency: "INR",
+        status: "quoted",
+        source_provider: "serpapi",
+        notes: "Outbound + Return round-trip",
+      },
+    ];
+  }
+
+  // 1. Overview tab renders Outbound + Return Journey cards, Per-Person/Total Fares, Switch buttons, and Overall Summary
+  const overviewHtml = renderToStaticMarkup(
+    React.createElement(TripPlanResults, {
+      planResult: resp,
+      initialTab: "overview",
+    })
+  );
+  assert.match(overviewHtml, /Journey &amp; Ticket Overview/);
+  assert.match(overviewHtml, /Outbound Journey/);
+  assert.match(overviewHtml, /Return Journey/);
+  assert.match(overviewHtml, /Air India Express IX-1052/);
+  assert.match(overviewHtml, /Akasa Air QP-1102/);
+  assert.match(overviewHtml, /Switch Outbound \(2\)/);
+  assert.match(overviewHtml, /Switch Return \(2\)/);
+  assert.match(overviewHtml, /Overall Journey Summary/);
+  assert.match(overviewHtml, /33,526/);
+
+  // 2. Transport tab groups Outbound vs Return with interactive selection buttons
+  const transportHtml = renderToStaticMarkup(
+    React.createElement(TripPlanResults, {
+      planResult: resp,
+      initialTab: "transport",
+    })
+  );
+  assert.match(transportHtml, /Outbound Options/);
+  assert.match(transportHtml, /Return Options/);
+  assert.match(transportHtml, /Selected Outbound/);
+  assert.match(transportHtml, /Select as Outbound/);
+  assert.match(transportHtml, /Selected Return/);
+  assert.match(transportHtml, /Select as Return/);
+
+  // 3. Switching outbound + return flights recalculates budget totals, delta, and within_budget cleanly
+  const options = resp.final_response!.transport.options;
+  const { outboundOptions, returnOptions } = splitTransportOptionsByDirection(
+    options,
+    resp.normalized_request.source,
+    resp.normalized_request.destination
+  );
+  assert.equal(outboundOptions.length, 2);
+  assert.equal(returnOptions.length, 2);
+  const { defaultOutboundIdx, defaultReturnIdx } = pickDefaultSelection(outboundOptions, returnOptions);
+  assert.equal(defaultOutboundIdx, 0);
+  assert.equal(defaultReturnIdx, 2);
+  assert.equal(computeOptionFare(options[0], 2).perPerson, 8913);
+
+  const recalc = recalculateBudgetForSelection(
+    resp.final_response!.budget,
+    options[1], // 22400 outbound
+    options[3], // 30000 return (total = 52400)
+    options[0], // 17826
+    options[2], // 15700
+    2
+  );
+  assert.equal(recalc.transportChanged, true);
+  assert.equal(recalc.roundTripTotal, 52400);
+  assert.equal(recalc.budget.total_estimated, 52400);
+  assert.equal(recalc.budget.per_person_estimated, 26200);
+  assert.equal(recalc.budget.budget_delta, 7600);
+  assert.equal(recalc.budget.within_budget, true);
+});
+
+test("pickDefaultSelection and sortTransportOptionsByAvailability push unavailable options last across flights and trains", () => {
+  const resp = makeCompleteResponse();
+  resp.normalized_request.transport_preference = "any";
+  if (resp.final_response) {
+    resp.final_response.transport.options = [
+      // Outbound & Return flights where an unpriced ("Unavailable" fare) flight appears FIRST in raw payload
+      {
+        mode: "flight",
+        direction: "return",
+        journey_date: "2026-12-18",
+        title: "Flight 6E 2268",
+        provider_id: "serpapi",
+        data_kind: "live_provider",
+        carrier_or_operator: "IndiGo",
+        service_number: "6E 2268",
+        route: "BOM -> GOI",
+        departure_time: "23:25",
+        arrival_time: "00:40",
+        duration_minutes: 75,
+        stops: 0,
+        price: null,
+        currency: "INR",
+      },
+      {
+        mode: "flight",
+        direction: "return",
+        journey_date: "2026-12-18",
+        title: "Flight QP 1102",
+        provider_id: "serpapi",
+        data_kind: "live_provider",
+        carrier_or_operator: "Akasa Air",
+        service_number: "QP 1102",
+        route: "BOM -> GOI",
+        departure_time: "18:40",
+        arrival_time: "19:55",
+        duration_minutes: 75,
+        stops: 0,
+        price: 7850,
+        currency: "INR",
+      },
+      // Trains where minimum ₹450 train is NOT AVAILABLE and ₹1850 train IS AVAILABLE
+      {
+        mode: "train",
+        direction: "outbound",
+        journey_date: "2026-12-10",
+        title: "Train 12001 Full Exp",
+        provider_id: "railcore",
+        data_kind: "live_provider",
+        carrier_or_operator: "Full Exp",
+        service_number: "12001",
+        route: "NDLS -> MAO",
+        departure_time: "06:00",
+        arrival_time: "20:00",
+        travel_class: "SL",
+        price: 450,
+        fare_basis: "per_person",
+        currency: "INR",
+        availability_status: "NOT AVAILABLE",
+      },
+      {
+        mode: "train",
+        direction: "outbound",
+        journey_date: "2026-12-10",
+        title: "Train 12432 RAC Exp",
+        provider_id: "railcore",
+        data_kind: "live_provider",
+        carrier_or_operator: "RAC Exp",
+        service_number: "12432",
+        route: "NDLS -> MAO",
+        departure_time: "08:00",
+        arrival_time: "22:00",
+        travel_class: "3A",
+        price: 1200,
+        fare_basis: "per_person",
+        currency: "INR",
+        availability_status: "RAC 6",
+      },
+      {
+        mode: "train",
+        direction: "outbound",
+        journey_date: "2026-12-10",
+        title: "Train 12951 Rajdhani",
+        provider_id: "railcore",
+        data_kind: "live_provider",
+        carrier_or_operator: "Rajdhani",
+        service_number: "12951",
+        route: "NDLS -> MAO",
+        departure_time: "10:00",
+        arrival_time: "23:00",
+        travel_class: "3A",
+        price: 1850,
+        fare_basis: "per_person",
+        currency: "INR",
+        availability_status: "AVAILABLE-0020",
+      },
+      {
+        mode: "train",
+        direction: "outbound",
+        journey_date: "2026-12-10",
+        title: "Train 12999 Unpriced",
+        provider_id: "railcore",
+        data_kind: "live_provider",
+        carrier_or_operator: "Unpriced Exp",
+        service_number: "12999",
+        route: "NDLS -> MAO",
+        price: null,
+        fare_basis: "per_person",
+        currency: "INR",
+      },
+    ];
+  }
+
+  const options = resp.final_response!.transport.options;
+  const { outboundOptions, returnOptions } = splitTransportOptionsByDirection(
+    options,
+    resp.normalized_request.source,
+    resp.normalized_request.destination
+  );
+  // Outbound train ranking: AVAILABLE (12951) -> RAC (12432) -> NOT AVAILABLE (12001) -> Unpriced (12999)
+  assert.deepEqual(
+    sortTransportOptionsByAvailability(outboundOptions).map((x) => x.option.service_number),
+    ["12951", "12432", "12001", "12999"]
+  );
+  // Return flight ranking: priced QP 1102 MUST beat unpriced 6E 2268 even when 6E 2268 was first in API array
+  assert.deepEqual(
+    returnOptions.map((x) => x.option.service_number),
+    ["QP 1102", "6E 2268"]
+  );
+
+  const { defaultOutboundIdx, defaultReturnIdx } = pickDefaultSelection(outboundOptions, returnOptions);
+  assert.equal(options[defaultOutboundIdx!].service_number, "12951");
+  assert.equal(options[defaultReturnIdx!].service_number, "QP 1102");
+
+  const overviewHtml = renderToStaticMarkup(
+    React.createElement(TripPlanResults, {
+      planResult: resp,
+      initialTab: "overview",
+    })
+  );
+  assert.match(overviewHtml, /Akasa Air QP 1102/);
+  assert.match(overviewHtml, /7,850/);
+
+  const itineraryHtml = renderToStaticMarkup(
+    React.createElement(TripPlanResults, {
+      planResult: resp,
+      initialTab: "itinerary",
+    })
+  );
+  assert.match(itineraryHtml, /Day Navigator/);
+  assert.match(itineraryHtml, /itinerary-workspace/);
+  assert.doesNotMatch(itineraryHtml, /tm-itin-minimap/);
+
+  // Dynamic thumbnail query builder maps lake, lunch, pizza, dinner, and generic stops accurately
+  assert.match(
+    buildItineraryStopImageQuery("Pakka Lake", "attraction", "natural.water", "Delhi (DEL)").primary,
+    /Pakka Lake Delhi/
+  );
+  assert.match(
+    buildItineraryStopImageQuery("Lunch Break", "meal", "midday meal", "Delhi (DEL)").primary,
+    /Indian thali/i
+  );
+  assert.match(
+    buildItineraryStopImageQuery("Rocker's Pizza", "attraction", "catering", "Delhi (DEL)").fallback,
+    /pizza/i
+  );
+  assert.match(
+    buildItineraryStopImageQuery("Evening Leisure & Dinner", "free_time", "evening dining", "Delhi (DEL)").primary,
+    /night market/i
+  );
+
+  // Stays & Places renders "Price unavailable" for null-price hotel, hides hex IDs and natural/building tags
+  if (resp.final_response) {
+    resp.final_response.hotels.accommodations = [
+      {
+        name: "Sea Breeze Inn",
+        category: "Guest House",
+        address: "Goa",
+        coordinates: { latitude: 15.51, longitude: 73.81 },
+        distance_meters: 2400,
+        website: null,
+        provider_id: "geoapify",
+        data_kind: "static_reference",
+        is_bookable: false,
+        price_available: false,
+      },
+      {
+        name: "Taj Resort Goa",
+        category: "Hotel",
+        address: "Dona Paula, Goa",
+        coordinates: { latitude: 15.46, longitude: 73.80 },
+        distance_meters: 3500,
+        stars: 5,
+        rating: 4.8,
+        reviews: 920,
+        price_per_night: 8500,
+        total_price: 25500,
+        currency: "INR",
+        website: "https://taj.example.com",
+        provider_id: "serpapi",
+        data_kind: "live_provider",
+        is_bookable: true,
+        price_available: true,
+      },
+      {
+        name: "510a3a3630c9595340598c0658ada7ac3c40f00102f901a380ae1100000000",
+        category: "natural",
+        address: null,
+        website: null,
+        provider_id: "geoapify",
+        data_kind: "static_reference",
+        is_bookable: false,
+        price_available: false,
+      },
+    ];
+  }
+  const staysHtml = renderToStaticMarkup(
+    React.createElement(TripPlanResults, {
+      planResult: resp,
+      initialTab: "stays",
+    })
+  );
+  assert.match(staysHtml, /Sea Breeze Inn/);
+  assert.match(staysHtml, /Price unavailable/);
+  assert.match(staysHtml, /8,500 \/ night/);
+  assert.match(staysHtml, /25,500 total/);
+  assert.match(staysHtml, /Open in Maps/);
+  assert.match(staysHtml, /https:\/\/www\.google\.com\/maps\?q=15\.46,73\.8/);
+  // Priced Taj Resort sorts before unpriced Sea Breeze Inn
+  assert.ok(staysHtml.indexOf("Taj Resort Goa") < staysHtml.indexOf("Sea Breeze Inn"));
+  assert.match(staysHtml, /geoapify/);
+  assert.doesNotMatch(staysHtml, /510a3a3630c9595340598c06/);
+});
+
+test("Unpriced flights never show Live Fare badge and trip total equals outbound plus return", () => {
+  const resp = makeCompleteResponse();
+  if (resp.final_response) {
+    resp.final_response.transport.options = [
+      {
+        mode: "flight",
+        direction: "outbound",
+        title: "Flight IX 1247",
+        provider_id: "serpapi",
+        data_kind: "live_provider",
+        service_number: "IX 1247",
+        route: "GOI -> DEL",
+        price: 5100,
+        currency: "INR",
+      },
+      {
+        mode: "flight",
+        direction: "return",
+        title: "Flight IX 1219",
+        provider_id: "serpapi",
+        data_kind: "live_provider",
+        service_number: "IX 1219",
+        route: "DEL -> GOI",
+        price: 7400,
+        currency: "INR",
+      },
+      {
+        mode: "flight",
+        direction: "return",
+        title: "Schedule 6E 999",
+        provider_id: "aviationstack",
+        data_kind: "live_provider",
+        service_number: "6E 999",
+        route: "DEL -> GOI",
+        price: null,
+        currency: "INR",
+      },
+    ];
+  }
+
+  const transportHtml = renderToStaticMarkup(
+    React.createElement(TripPlanResults, {
+      planResult: resp,
+      initialTab: "transport",
+    })
+  );
+  // Schedule-only unpriced flight must say "Schedule only - price not available" and only 2 priced cards have "Live Fare"
+  assert.match(transportHtml, /Schedule only - price not available/);
+  const liveFareMatches = transportHtml.match(/Live Fare/g) || [];
+  assert.equal(liveFareMatches.length, 2);
+
+  // Overview round-trip total = 5100 + 7400 = 12,500
+  const overviewHtml = renderToStaticMarkup(
+    React.createElement(TripPlanResults, {
+      planResult: resp,
+      initialTab: "overview",
+    })
+  );
+  assert.match(overviewHtml, /12,500/);
 });

@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
+  ArrowLeftRight,
   ArrowRight,
   BedDouble,
   Bus,
@@ -9,31 +10,52 @@ import {
   Clock,
   Compass,
   ExternalLink,
+  Landmark,
   Map as MapIcon,
   MapPin,
   PencilLine,
   Phone,
   Plane,
   RefreshCw,
+  Search,
   ShieldCheck,
   Sparkles,
   Star,
+  Sun,
   TrainFront,
   Users,
+  Utensils,
   Wallet,
 } from "lucide-react";
 import type {
   DataKind,
+  TransportOptionSummary,
   TravelPlanResponse,
   TripModificationHistoryEntry,
   TripModificationResponse,
   WorkflowStatus,
 } from "../types/trip";
 import {
+  buildItineraryStopImageQuery,
+  fetchDynamicStopThumbnail,
   hasCachedImageError,
   isSafeMediaUrl,
   recordImageLoadStatus,
 } from "../utils/destinationMedia";
+import {
+  availabilityTierForOption,
+  classifyAvailabilityStatus,
+  computeOptionFare,
+  formatDateHeader,
+  formatDurationCompact,
+  formatTimeDisplay,
+  formatWindowShort,
+  parseRouteEndpoints,
+  pickDefaultSelection,
+  recalculateBudgetForSelection,
+  splitTransportOptionsByDirection,
+  type IndexedTransportOption,
+} from "../utils/journeyOverview";
 import { TripModificationPanel } from "./TripModificationPanel";
 import { Badge, type BadgeVariant } from "./ui/Badge";
 import { Button } from "./ui/Button";
@@ -43,7 +65,6 @@ import {
   type MapStopPoint,
   type UnmappedSuggestionItem,
 } from "./ui/CoordinateMap";
-import { DestinationVisual } from "./ui/DestinationVisual";
 import { UnderlineTabs, type UnderlineTabItem } from "./ui/Tabs";
 
 export type TripResultsTab =
@@ -113,14 +134,16 @@ function customerStatusMeta(status: WorkflowStatus): { label: string; variant: B
   }
 }
 
-function dataKindBadge(kind: DataKind): { label: string; variant: BadgeVariant } {
+function dataKindBadge(kind: DataKind, hasPrice: boolean = true): { label: string; variant: BadgeVariant } {
   switch (kind) {
     case "live_provider":
-      return { label: "Live Fare", variant: "success" };
+      return hasPrice
+        ? { label: "Live Fare", variant: "success" }
+        : { label: "Schedule only", variant: "muted" };
     case "estimate":
       return { label: "Estimated", variant: "warning" };
     case "static_reference":
-      return { label: "Discovery Listing", variant: "muted" };
+      return { label: "Schedule only", variant: "muted" };
     default:
       return { label: "Limited Data", variant: "muted" };
   }
@@ -168,6 +191,17 @@ function transportModeIcon(mode: string): React.ReactNode {
 function formatModeLabel(mode: string): string {
   if (mode === "public_transit") return "Local Transit";
   return mode.charAt(0).toUpperCase() + mode.slice(1);
+}
+
+function formatDayShortLabel(rawDate?: string | null, withWeekday = false): string | null {
+  if (!rawDate) return null;
+  const parsed = new Date(`${rawDate.slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return rawDate;
+  return parsed.toLocaleDateString("en-US", {
+    ...(withWeekday ? { weekday: "short" } : {}),
+    month: "short",
+    day: "numeric",
+  });
 }
 
 function budgetFitBadgeMeta(
@@ -269,6 +303,113 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
     return options.filter((opt) => selectedModesSet.has(opt.mode.toLowerCase()));
   }, [finalResp, selectedModesSet]);
 
+  const { outboundOptions, returnOptions } = useMemo(
+    () => splitTransportOptionsByDirection(visibleTransportOptions, req.source, req.destination),
+    [visibleTransportOptions, req.source, req.destination]
+  );
+
+  const { defaultOutboundIdx, defaultReturnIdx } = useMemo(
+    () => pickDefaultSelection(outboundOptions, returnOptions),
+    [outboundOptions, returnOptions]
+  );
+
+  const [selectedOutboundIdx, setSelectedOutboundIdx] = useState<number | null>(defaultOutboundIdx);
+  const [selectedReturnIdx, setSelectedReturnIdx] = useState<number | null>(defaultReturnIdx);
+  const [switcherLeg, setSwitcherLeg] = useState<"outbound" | "return" | null>(null);
+  const [activeItineraryDay, setActiveItineraryDay] = useState<number>(
+    finalResp?.itinerary.days[0]?.day_number ?? 1
+  );
+  const [dynamicStopThumbs, setDynamicStopThumbs] = useState<Record<string, string>>({});
+  const [failedStopUrls, setFailedStopUrls] = useState<Record<string, true>>({});
+  const [staySearchQuery, setStaySearchQuery] = useState("");
+  const [stayCategoryChip, setStayCategoryChip] = useState<
+    "all" | "luxury" | "premium" | "budget" | "apartments" | "places"
+  >("all");
+  const [staySortBy, setStaySortBy] = useState<
+    "price_asc" | "price_desc" | "rating_desc" | "distance_asc"
+  >("price_asc");
+  const [stayMinRating, setStayMinRating] = useState<number>(0);
+  const [stayPriceBand, setStayPriceBand] = useState<
+    "all" | "under_3000" | "3000_9000" | "over_9000"
+  >("all");
+  const [stayAmenityFilter, setStayAmenityFilter] = useState<string>("all");
+  const [selectedStayKey, setSelectedStayKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedOutboundIdx(defaultOutboundIdx);
+    setSelectedReturnIdx(defaultReturnIdx);
+    setSwitcherLeg(null);
+    setActiveItineraryDay(finalResp?.itinerary.days[0]?.day_number ?? 1);
+  }, [planResult.request_id, defaultOutboundIdx, defaultReturnIdx, finalResp]);
+
+  const stopPhotoLookup = useMemo(() => {
+    const byTitle = new Map<string, string>();
+    if (!finalResp) return { byTitle };
+    for (const act of finalResp.destination_activities.activities) {
+      if (act.image_url && isSafeMediaUrl(act.image_url) && !hasCachedImageError(act.image_url)) {
+        const key = act.name.trim().toLowerCase();
+        if (key && !byTitle.has(key)) byTitle.set(key, act.image_url);
+      }
+    }
+    return { byTitle };
+  }, [finalResp]);
+
+  useEffect(() => {
+    if (!finalResp || finalResp.itinerary.days.length === 0) return;
+    let cancelled = false;
+    const queries: Array<{ key: string; primary: string; fallback: string }> = [];
+
+    for (const day of finalResp.itinerary.days) {
+      for (let idx = 0; idx < day.items.length; idx += 1) {
+        const item = day.items[idx];
+        const titleKey = item.title.trim().toLowerCase();
+        if (item.is_confirmed && stopPhotoLookup.byTitle.has(titleKey)) continue;
+        const stopKey = `${day.day_number}-${idx}-${titleKey}`;
+        const { primary, fallback } = buildItineraryStopImageQuery(
+          item.title,
+          item.category,
+          item.description,
+          req.destination
+        );
+        queries.push({ key: stopKey, primary, fallback });
+      }
+    }
+
+    if (queries.length === 0) return;
+    Promise.all(
+      queries.map(async (q) => {
+        const url = await fetchDynamicStopThumbnail(q.primary, q.fallback);
+        return [q.key, url] as const;
+      })
+    ).then((results) => {
+      if (cancelled) return;
+      const nextMap: Record<string, string> = {};
+      for (const [key, url] of results) {
+        if (url) nextMap[key] = url;
+      }
+      if (Object.keys(nextMap).length > 0) {
+        setDynamicStopThumbs((prev) => ({ ...prev, ...nextMap }));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [finalResp, req.destination, stopPhotoLookup]);
+
+  const defaultOutboundOption =
+    defaultOutboundIdx !== null ? visibleTransportOptions[defaultOutboundIdx] ?? null : null;
+  const defaultReturnOption =
+    defaultReturnIdx !== null ? visibleTransportOptions[defaultReturnIdx] ?? null : null;
+  const selectedOutboundOption =
+    selectedOutboundIdx !== null
+      ? visibleTransportOptions[selectedOutboundIdx] ?? defaultOutboundOption
+      : defaultOutboundOption;
+  const selectedReturnOption =
+    selectedReturnIdx !== null
+      ? visibleTransportOptions[selectedReturnIdx] ?? defaultReturnOption
+      : defaultReturnOption;
+
   const activeTransportStatuses = useMemo(() => {
     if (!finalResp) return [];
     const candidates = [
@@ -301,6 +442,8 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
 
     finalResp.itinerary.days.forEach((day) => {
       day.items.forEach((item, idx) => {
+        const isHexTitle = !item.title || /^[0-9a-f]{16,}$/i.test(item.title.trim());
+        if (isHexTitle) return;
         if (item.is_confirmed) verifiedCount += 1;
         else if (item.category === "attraction") suggestionCount += 1;
 
@@ -334,6 +477,7 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
     });
 
     finalResp.hotels.accommodations.forEach((acc, idx) => {
+      if (!acc.name || /^[0-9a-f]{16,}$/i.test(acc.name.trim())) return;
       if (
         acc.coordinates &&
         Number.isFinite(acc.coordinates.latitude) &&
@@ -350,12 +494,14 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
             group: "stay",
             verified: true,
             coordinates: acc.coordinates,
+            imageUrl: acc.image_url,
           });
         }
       }
     });
 
     finalResp.destination_activities.activities.forEach((act, idx) => {
+      if (!act.name || /^[0-9a-f]{16,}$/i.test(act.name.trim())) return;
       if (
         act.coordinates &&
         Number.isFinite(act.coordinates.latitude) &&
@@ -364,10 +510,12 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
         const key = `itin:${act.name.toLowerCase()}:${act.coordinates.latitude.toFixed(4)}`;
         if (!seenKeys.has(key)) {
           seenKeys.add(key);
+          const cleanActCat =
+            act.category && !/^(natural|building)$/i.test(act.category.trim()) ? act.category : null;
           pts.push({
             id: `poi-${idx}-${act.name}`,
             title: act.name,
-            subtitle: act.address || act.category || "Discovered Attraction",
+            subtitle: act.address || cleanActCat || "Discovered Attraction",
             category: "Attraction",
             group: "attraction",
             verified: true,
@@ -383,21 +531,6 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
       verifiedStopCount: verifiedCount,
       aiSuggestionCount: suggestionCount,
     };
-  }, [finalResp]);
-
-  const heroVerifiedPhoto = useMemo(() => {
-    if (!finalResp) return null;
-    for (const act of finalResp.destination_activities.activities) {
-      if (act.image_url && isSafeMediaUrl(act.image_url) && !hasCachedImageError(act.image_url)) {
-        return act.image_url;
-      }
-    }
-    for (const acc of finalResp.hotels.accommodations) {
-      if (acc.image_url && isSafeMediaUrl(acc.image_url) && !hasCachedImageError(acc.image_url)) {
-        return acc.image_url;
-      }
-    }
-    return null;
   }, [finalResp]);
 
   const showStaysTab = Boolean(
@@ -444,31 +577,289 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
   ];
 
   const totalBudget = req.total_budget ?? null;
-  const estimatedTotal = finalResp?.budget.total_estimated ?? null;
-  const currency = finalResp?.budget.currency ?? req.currency;
-  const quotedTotal = finalResp?.budget.quoted_total ?? null;
-  const estimatedGuidanceTotal = finalResp?.budget.estimated_guidance_total ?? null;
+  const budgetSnapshot = useMemo(() => {
+    if (!finalResp) return null;
+    return recalculateBudgetForSelection(
+      finalResp.budget,
+      selectedOutboundOption,
+      selectedReturnOption,
+      defaultOutboundOption,
+      defaultReturnOption,
+      req.travelers
+    );
+  }, [
+    finalResp,
+    selectedOutboundOption,
+    selectedReturnOption,
+    defaultOutboundOption,
+    defaultReturnOption,
+    req.travelers,
+  ]);
+  const effectiveBudget = budgetSnapshot?.budget ?? finalResp?.budget ?? null;
+  const estimatedTotal = effectiveBudget?.total_estimated ?? null;
+  const currency = effectiveBudget?.currency ?? req.currency;
+  const quotedTotal = effectiveBudget?.quoted_total ?? null;
+  const estimatedGuidanceTotal = effectiveBudget?.estimated_guidance_total ?? null;
   const budgetPct =
     estimatedTotal != null && totalBudget != null && totalBudget > 0
       ? Math.min(100, Math.round((estimatedTotal / totalBudget) * 100))
       : 0;
   const fitBadge = budgetFitBadgeMeta(
-    finalResp?.budget.within_budget,
-    finalResp?.budget.budget_fit_status
+    effectiveBudget?.within_budget,
+    effectiveBudget?.budget_fit_status
   );
+
+  const renderJourneyLegCard = (
+    leg: "outbound" | "return",
+    selectedOpt: TransportOptionSummary | null,
+    optionsList: IndexedTransportOption[],
+    selectedGlobalIdx: number | null,
+    onSelectGlobalIdx: (idx: number) => void
+  ) => {
+    const isOutbound = leg === "outbound";
+    const fallbackOrig = isOutbound ? req.source : req.destination;
+    const fallbackDest = isOutbound ? req.destination : req.source;
+    const journeyDateRaw = selectedOpt?.journey_date || (isOutbound ? req.departure_date : req.return_date);
+    const formattedDate = formatDateHeader(journeyDateRaw);
+    const { originLabel, destinationLabel } = parseRouteEndpoints(
+      selectedOpt?.route,
+      fallbackOrig,
+      fallbackDest
+    );
+    const fareInfo = computeOptionFare(selectedOpt, req.travelers);
+    const optCurrency = selectedOpt?.currency || currency;
+    const durText = formatDurationCompact(selectedOpt?.duration_minutes);
+    const stopsText =
+      typeof selectedOpt?.stops === "number"
+        ? selectedOpt.stops === 0
+          ? "Non-stop"
+          : `${selectedOpt.stops} stop${selectedOpt.stops === 1 ? "" : "s"}`
+        : null;
+    const arcLabel = [durText, stopsText].filter(Boolean).join(" • ") || "Direct / Scheduled";
+    const carrierTitle = selectedOpt
+      ? [selectedOpt.carrier_or_operator, selectedOpt.service_number].filter(Boolean).join(" ") ||
+        selectedOpt.title
+      : null;
+    const isPickerOpen = switcherLeg === leg;
+    const modeName = formatModeLabel(selectedOpt?.mode || req.transport_preference || "flight");
+
+    return (
+      <div
+        key={leg}
+        className={`tm-journey-card ${
+          isOutbound ? "tm-journey-card--outbound" : "tm-journey-card--return"
+        }`}
+        data-testid={`journey-card-${leg}`}
+      >
+        <div className="tm-journey-card__top">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            {isOutbound ? transportModeIcon(selectedOpt?.mode || req.transport_preference) : <ArrowLeftRight size={14} />}
+            {isOutbound ? "Outbound Journey" : "Return Journey"} • {originLabel} to {destinationLabel}
+          </span>
+          <div className="tm-journey-card__top-right">
+            {formattedDate && <span>{formattedDate}</span>}
+            {optionsList.length > 0 && (
+              <Button
+                type="button"
+                variant={isPickerOpen ? "primary" : "outline"}
+                size="sm"
+                onClick={() => setSwitcherLeg(isPickerOpen ? null : leg)}
+              >
+                <ArrowLeftRight size={13} />
+                {isPickerOpen
+                  ? "Close"
+                  : optionsList.length > 1
+                  ? `Switch ${isOutbound ? "Outbound" : "Return"} (${optionsList.length})`
+                  : `View Option`}
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {selectedOpt ? (
+          <>
+            <div className="tm-journey-card__body">
+              <div className="tm-journey-endpoint">
+                <span className="tm-journey-endpoint__place">{originLabel}</span>
+                <span className="tm-journey-endpoint__time tabular-nums">
+                  {formatTimeDisplay(selectedOpt.departure_time)}
+                </span>
+                <span className="tm-journey-endpoint__sub">
+                  {selectedOpt.origin_name ||
+                    (selectedOpt.departure_timezone ? `TZ: ${selectedOpt.departure_timezone}` : "Scheduled Departure")}
+                </span>
+              </div>
+
+              <div className="tm-journey-arc">
+                <span className="tm-journey-arc__meta">{arcLabel}</span>
+                <div className="tm-journey-arc__line" aria-hidden="true">
+                  <span className="tm-journey-arc__dot" />
+                  <span className="tm-journey-arc__icon">
+                    {transportModeIcon(selectedOpt.mode)}
+                  </span>
+                  <span className="tm-journey-arc__dot" />
+                </div>
+                <span className="tm-journey-carrier-pill">{carrierTitle}</span>
+              </div>
+
+              <div className="tm-journey-endpoint tm-journey-endpoint--right">
+                <span className="tm-journey-endpoint__place">{destinationLabel}</span>
+                <span className="tm-journey-endpoint__time tabular-nums">
+                  {formatTimeDisplay(selectedOpt.arrival_time)}
+                </span>
+                <span className="tm-journey-endpoint__sub">
+                  {selectedOpt.destination_name ||
+                    (selectedOpt.arrival_timezone ? `TZ: ${selectedOpt.arrival_timezone}` : "Scheduled Arrival")}
+                </span>
+              </div>
+
+              <div className="tm-journey-fare-box">
+                <div className="tm-journey-fare-row">
+                  <span>Per Person Fare</span>
+                  <strong className="tabular-nums">
+                    {fareInfo.perPerson != null ? formatMoney(fareInfo.perPerson, optCurrency) : "Unavailable"}
+                  </strong>
+                </div>
+                <div className="tm-journey-fare-row tm-journey-fare-row--total">
+                  <span>
+                    Total Fare ({req.travelers} {req.travelers === 1 ? "Traveler" : "Travelers"})
+                  </span>
+                  <strong className="tabular-nums">
+                    {fareInfo.total != null ? formatMoney(fareInfo.total, optCurrency) : "Unavailable"}
+                  </strong>
+                </div>
+                <div
+                  className={`tm-journey-fare-status ${
+                    isOutbound ? "tm-journey-fare-status--outbound" : "tm-journey-fare-status--return"
+                  }`}
+                >
+                  <CheckCircle2 size={13} />
+                  {isOutbound ? `Selected ${modeName}` : `Selected Return ${modeName}`}
+                </div>
+                {selectedOpt.external_url && (
+                  <a
+                    className="tm-ext-link"
+                    href={selectedOpt.external_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ justifyContent: "center", fontSize: "0.75rem" }}
+                  >
+                    Book externally <ExternalLink size={11} />
+                  </a>
+                )}
+              </div>
+            </div>
+
+            <div className="tm-journey-card__footer">
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                {(() => {
+                  const selTier = availabilityTierForOption(selectedOpt);
+                  const selAvailClass = classifyAvailabilityStatus(selectedOpt.availability_status);
+                  if (selTier >= 4 || selAvailClass === "unavailable") {
+                    return <Badge variant="warning">Fallback Option</Badge>;
+                  }
+                  return (
+                    <Badge variant={isOutbound ? "warning" : "success"}>
+                      {selectedGlobalIdx === (isOutbound ? defaultOutboundIdx : defaultReturnIdx)
+                        ? isOutbound
+                          ? "Best Available Match"
+                          : "Best Return Value"
+                        : "Custom Selected"}
+                    </Badge>
+                  );
+                })()}
+                {selectedOpt.travel_class && <Badge variant="muted">{selectedOpt.travel_class}</Badge>}
+              </div>
+              <span className="tabular-nums">
+                {durText ? `Duration: ${durText}` : "Schedule times from provider"} •{" "}
+                {selectedOpt.availability_status || `Verified via ${selectedOpt.provider_id}`}
+              </span>
+            </div>
+          </>
+        ) : (
+          <div style={{ padding: "18px 20px", fontSize: "0.88rem", color: "#475569" }}>
+            {isOutbound
+              ? "No priced outbound schedules were returned for this route yet. Open the Transport tab for details."
+              : "No separate return leg quotes were returned by providers for this trip yet. Check the Transport tab or update transport via Modify Trip."}
+          </div>
+        )}
+
+        {isPickerOpen && optionsList.length > 0 && (
+          <div className="tm-journey-switcher" data-testid={`switcher-${leg}`}>
+            <div style={{ fontSize: "0.8rem", fontWeight: 700, color: "#1e293b" }}>
+              Choose {isOutbound ? "Outbound" : "Return"} Option (updates budget automatically)
+            </div>
+            {optionsList.map(({ option: cand, globalIndex }) => {
+              const candFare = computeOptionFare(cand, req.travelers);
+              const candCurr = cand.currency || currency;
+              const isSelected = globalIndex === selectedGlobalIdx;
+              const candDur = formatDurationCompact(cand.duration_minutes);
+              const candStops =
+                typeof cand.stops === "number"
+                  ? cand.stops === 0
+                    ? "Non-stop"
+                    : `${cand.stops} stop(s)`
+                  : null;
+              return (
+                <div
+                  key={`${leg}-${globalIndex}-${cand.title}`}
+                  className={`tm-journey-switcher__option ${isSelected ? "is-active" : ""}`}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: "0.88rem", color: "#0f172a" }}>
+                      {cand.carrier_or_operator ? `${cand.carrier_or_operator} • ` : ""}
+                      {cand.title}
+                    </div>
+                    <div style={{ fontSize: "0.78rem", color: "#64748b" }}>
+                      {formatModeLabel(cand.mode)}
+                      {cand.route ? ` • ${cand.route}` : ""}
+                      {cand.travel_class ? ` • ${cand.travel_class}` : ""}
+                      {cand.availability_status ? ` • ${cand.availability_status}` : ""}
+                    </div>
+                  </div>
+                  <div className="tabular-nums" style={{ fontSize: "0.82rem", color: "#334155" }}>
+                    <strong>
+                      {formatTimeDisplay(cand.departure_time)} → {formatTimeDisplay(cand.arrival_time)}
+                    </strong>
+                    <div style={{ fontSize: "0.75rem", color: "#64748b" }}>
+                      {[candDur, candStops].filter(Boolean).join(" • ") || "Provider schedule"}
+                    </div>
+                  </div>
+                  <div className="tabular-nums" style={{ textAlign: "right" }}>
+                    <div style={{ fontWeight: 800, fontSize: "0.92rem", color: "#0f172a" }}>
+                      {candFare.total != null ? formatMoney(candFare.total, candCurr) : "Unpriced"}
+                    </div>
+                    {candFare.perPerson != null && (
+                      <div style={{ fontSize: "0.73rem", color: "#64748b" }}>
+                        {formatMoney(candFare.perPerson, candCurr)} / person
+                      </div>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={isSelected ? "secondary" : "primary"}
+                    disabled={isSelected}
+                    onClick={() => {
+                      onSelectGlobalIdx(globalIndex);
+                      setSwitcherLeg(null);
+                    }}
+                  >
+                    {isSelected ? "Selected" : "Switch"}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <Card className="tm-result-card tm-result-card--wide">
-      <DestinationVisual
-        destination={req.destination}
-        subtitle={`${req.source} to ${req.destination} • ${req.departure_date} – ${req.return_date}`}
-        badgeText={statusMeta.label}
-        verifiedPhotoUrl={heroVerifiedPhoto}
-        height={176}
-      />
-
       {/* Customer Title & Primary Action Bar */}
-      <div className="tm-result-header" style={{ marginTop: 18 }}>
+      <div className="tm-result-header">
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
@@ -479,21 +870,43 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                 : `${formatModeLabel(req.transport_preference)} Selected`}
             </Badge>
           </div>
-          <h3 style={{ margin: "8px 0 4px", fontSize: "1.35rem" }}>
-            {req.source} &rarr; {req.destination}
+          <h3 className="tm-route-headline">
+            <span className="tm-route-headline__origin">{req.source}</span>
+            <span className="tm-route-headline__arrow" aria-hidden="true">
+              <ArrowRight size={15} />
+            </span>
+            <span className="tm-route-headline__dest">{req.destination}</span>
           </h3>
-          <p className="tm-subtitle" style={{ fontSize: "0.875rem" }}>
-            {planResult.trip_duration_days} day{planResult.trip_duration_days === 1 ? "" : "s"} •{" "}
-            {req.travelers} traveler{req.travelers === 1 ? "" : "s"} •{" "}
-            {totalBudget != null ? (
-              <>
-                Target budget{" "}
-                <strong className="tabular-nums">{formatMoney(totalBudget, req.currency)}</strong>
-              </>
-            ) : (
-              <strong>No Budget Cap Set</strong>
-            )}
-          </p>
+          <div className="tm-route-meta-row">
+            <span className="tm-route-meta-item tabular-nums">
+              <CalendarDays size={14} color="#5B46F6" />
+              {req.departure_date}
+              {req.return_date ? ` – ${req.return_date}` : ""}
+            </span>
+            <span>•</span>
+            <span className="tm-route-meta-item">
+              {planResult.trip_duration_days} day{planResult.trip_duration_days === 1 ? "" : "s"}
+            </span>
+            <span>•</span>
+            <span className="tm-route-meta-item">
+              <Users size={14} color="#5B46F6" />
+              {req.travelers} traveler{req.travelers === 1 ? "" : "s"}
+            </span>
+            <span>•</span>
+            <span className="tm-route-meta-item">
+              <Wallet size={14} color="#5B46F6" />
+              {totalBudget != null ? (
+                <>
+                  Target budget{" "}
+                  <strong className="tabular-nums" style={{ color: "#0f172a" }}>
+                    {formatMoney(totalBudget, req.currency)}
+                  </strong>
+                </>
+              ) : (
+                <strong style={{ color: "#0f172a" }}>No Budget Cap Set</strong>
+              )}
+            </span>
+          </div>
         </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -549,8 +962,8 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
         </div>
       )}
 
-      {/* Clean Status Banner */}
-      {planResult.status === "failed" ? (
+      {/* Clean Status Banner (errors only) */}
+      {planResult.status === "failed" && (
         <div className="tm-alert tm-alert--error" role="alert">
           <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
           <div>
@@ -559,13 +972,6 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
               "Please adjust your travel dates or preferences and try again."}
           </div>
         </div>
-      ) : (
-        finalResp?.summary_text && (
-          <div className="tm-alert tm-alert--success" role="status">
-            <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-            <div>{finalResp.summary_text}</div>
-          </div>
-        )
       )}
 
       {/* Horizontal Customer Navigation */}
@@ -581,45 +987,98 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
           {/* OVERVIEW TAB */}
           {activeTab === "overview" && (
             <div>
-              <div className="tm-summary-kpi-grid">
-                <div className="tm-summary-kpi">
-                  <span className="tm-summary-kpi__label">
-                    <Wallet size={13} color="#5B46F6" /> Quoted / Estimated
-                  </span>
-                  <span className="tm-summary-kpi__value tabular-nums">
-                    {estimatedTotal != null
-                      ? formatMoney(estimatedTotal, currency)
-                      : "Pending Quotes"}
-                  </span>
-                </div>
-                <div className="tm-summary-kpi">
-                  <span className="tm-summary-kpi__label">
-                    <CalendarDays size={13} color="#5B46F6" /> Travel Window
-                  </span>
-                  <span className="tm-summary-kpi__value tabular-nums">
-                    {req.departure_date} → {req.return_date}
-                  </span>
-                </div>
-                <div className="tm-summary-kpi">
-                  <span className="tm-summary-kpi__label">
-                    <Users size={13} color="#5B46F6" /> Party &amp; Mode
-                  </span>
-                  <span className="tm-summary-kpi__value">
-                    {req.travelers} Traveler(s) •{" "}
-                    {req.transport_preference === "any"
-                      ? "Any Mode"
-                      : formatModeLabel(req.transport_preference)}
-                  </span>
-                </div>
-                <div className="tm-summary-kpi">
-                  <span className="tm-summary-kpi__label">
-                    <MapPin size={13} color="#5B46F6" /> Schedule &amp; Map
-                  </span>
-                  <span className="tm-summary-kpi__value tabular-nums">
-                    {verifiedStopCount} Verified • {aiSuggestionCount} AI Picks
-                  </span>
-                </div>
+              <div className="tm-journey-section-title">Journey &amp; Ticket Overview</div>
+
+              <div className="tm-journey-stack">
+                {renderJourneyLegCard(
+                  "outbound",
+                  selectedOutboundOption,
+                  outboundOptions,
+                  selectedOutboundIdx,
+                  setSelectedOutboundIdx
+                )}
+
+                {req.return_date &&
+                  renderJourneyLegCard(
+                    "return",
+                    selectedReturnOption,
+                    returnOptions,
+                    selectedReturnIdx,
+                    setSelectedReturnIdx
+                  )}
               </div>
+
+              {/* Overall Journey Summary Bar */}
+              {(() => {
+                const durs = [
+                  selectedOutboundOption?.duration_minutes,
+                  selectedReturnOption?.duration_minutes,
+                ].filter((d): d is number => typeof d === "number" && Number.isFinite(d) && d > 0);
+                const avgDurText =
+                  durs.length > 0
+                    ? formatDurationCompact(durs.reduce((a, b) => a + b, 0) / durs.length)
+                    : null;
+                const roundTripFare = budgetSnapshot?.roundTripTotal ?? null;
+                const modeLabel = formatModeLabel(
+                  selectedOutboundOption?.mode || req.transport_preference || "flight"
+                );
+                return (
+                  <div className="tm-journey-summary-bar" data-testid="overall-journey-summary">
+                    <div>
+                      <strong style={{ fontSize: "0.98rem", color: "#0f172a" }}>
+                        Overall Journey Summary • {formatWindowShort(req.departure_date, req.return_date)} (
+                        {planResult.trip_duration_days} Day{planResult.trip_duration_days === 1 ? "" : "s"})
+                      </strong>
+                      <div style={{ fontSize: "0.82rem", color: "#475569", marginTop: 3 }}>
+                        {req.travelers} {req.travelers === 1 ? "Traveler" : "Travelers"} •{" "}
+                        {selectedReturnOption ? `Round-trip ${modeLabel}` : `${modeLabel}`} Transport
+                        {roundTripFare != null
+                          ? ` • Both-side Transport Total: ${formatMoney(roundTripFare, currency)}`
+                          : " • Live quotes pending"}
+                      </div>
+                    </div>
+
+                    <div className="tm-journey-summary-bar__metrics">
+                      <div className="tm-journey-mini-kpi">
+                        <span className="tm-journey-mini-kpi__label">
+                          <CalendarDays size={11} color="#5B46F6" /> Travel Window
+                        </span>
+                        <span className="tm-journey-mini-kpi__val tabular-nums">
+                          {formatWindowShort(req.departure_date, req.return_date)}
+                        </span>
+                      </div>
+                      <div className="tm-journey-mini-kpi">
+                        <span className="tm-journey-mini-kpi__label">
+                          <Users size={11} color="#5B46F6" /> Party
+                        </span>
+                        <span className="tm-journey-mini-kpi__val">
+                          {req.travelers} Traveler{req.travelers === 1 ? "" : "s"}
+                        </span>
+                      </div>
+                      <div className="tm-journey-mini-kpi">
+                        <span className="tm-journey-mini-kpi__label">
+                          <Clock size={11} color="#5B46F6" /> Avg. Duration
+                        </span>
+                        <span className="tm-journey-mini-kpi__val tabular-nums">
+                          {avgDurText || `${planResult.trip_duration_days} Days`}
+                        </span>
+                      </div>
+                      <div className="tm-journey-mini-kpi">
+                        <span className="tm-journey-mini-kpi__label">
+                          <Wallet size={11} color="#5B46F6" /> Total Fare
+                        </span>
+                        <span className="tm-journey-mini-kpi__val tabular-nums">
+                          {roundTripFare != null
+                            ? formatMoney(roundTripFare, currency)
+                            : estimatedTotal != null
+                            ? formatMoney(estimatedTotal, currency)
+                            : "Pending"}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {(finalResp.trip_summary.highlights.length > 0 || req.travel_preferences.length > 0) && (
                 <div style={{ marginBottom: 18 }}>
@@ -634,7 +1093,7 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                     Highlights &amp; Trip Focus
                   </div>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    {finalResp.trip_summary.highlights.map((item) => (
+                    {Array.from(new Set(finalResp.trip_summary.highlights)).map((item) => (
                       <Badge key={item} variant="violet">
                         {item}
                       </Badge>
@@ -649,43 +1108,6 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
               )}
 
               <div className="tm-item-grid">
-                <div className="tm-item-card">
-                  <div className="tm-item-card__top">
-                    <span
-                      className="tm-item-card__title"
-                      style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-                    >
-                      {transportModeIcon(req.transport_preference || "flight")}
-                      Top Transport Match
-                    </span>
-                    <Badge variant="violet">{visibleTransportOptions.length} found</Badge>
-                  </div>
-                  {visibleTransportOptions[0] ? (
-                    <div className="tm-item-card__meta">
-                      <strong>{visibleTransportOptions[0].title}</strong>
-                      {visibleTransportOptions[0].price != null &&
-                      visibleTransportOptions[0].currency
-                        ? ` — ${formatMoney(
-                            visibleTransportOptions[0].price,
-                            visibleTransportOptions[0].currency
-                          )}`
-                        : " — Fare unavailable"}
-                    </div>
-                  ) : (
-                    <div className="tm-item-card__meta">
-                      Open the Transport tab to inspect route notes and links.
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    className="tm-ext-link"
-                    style={{ background: "none", border: "none", padding: 0, cursor: "pointer" }}
-                    onClick={() => setActiveTab("transport")}
-                  >
-                    View transport details <ArrowRight size={13} />
-                  </button>
-                </div>
-
                 <div className="tm-item-card">
                   <div className="tm-item-card__top">
                     <span
@@ -716,6 +1138,33 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                     Open full itinerary <ArrowRight size={13} />
                   </button>
                 </div>
+
+                <div className="tm-item-card">
+                  <div className="tm-item-card__top">
+                    <span
+                      className="tm-item-card__title"
+                      style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                    >
+                      <Wallet size={15} color="#5B46F6" />
+                      Budget &amp; Map Quick Check
+                    </span>
+                    <Badge variant={fitBadge.variant}>{fitBadge.label}</Badge>
+                  </div>
+                  <div className="tm-item-card__meta tabular-nums">
+                    {estimatedTotal != null
+                      ? `Estimated Total: ${formatMoney(estimatedTotal, currency)}`
+                      : "Pending live price quotes"}
+                    {` • ${verifiedStopCount} Verified Pin(s) • ${aiSuggestionCount} AI Pick(s)`}
+                  </div>
+                  <button
+                    type="button"
+                    className="tm-ext-link"
+                    style={{ background: "none", border: "none", padding: 0, cursor: "pointer" }}
+                    onClick={() => setActiveTab("budget")}
+                  >
+                    Inspect full budget <ArrowRight size={13} />
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -724,93 +1173,225 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
           {activeTab === "itinerary" && (
             <div>
               {finalResp.itinerary.days.length > 0 ? (
-                finalResp.itinerary.days.map((day) => (
-                  <div key={day.day_number} className="tm-day-card">
-                    <div className="tm-day-card__header">
-                      <div>
-                        <strong style={{ fontSize: "1rem" }}>
-                          Day {day.day_number}: {day.title}
-                        </strong>
-                        {day.date && (
-                          <span className="tm-item-card__meta" style={{ marginLeft: 8 }}>
-                            {day.date}
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        {day.weather_summary && <Badge variant="muted">{day.weather_summary}</Badge>}
-                        {day.accommodation_base && (
-                          <Badge variant="violet">Base: {day.accommodation_base}</Badge>
-                        )}
-                      </div>
-                    </div>
+                (() => {
+                  const days = finalResp.itinerary.days;
+                  const activeDayObj =
+                    days.find((d) => d.day_number === activeItineraryDay) ?? days[0];
 
-                    <div className="tm-timeline-rail">
-                      {day.items.map((item, idx) => {
-                        const isVerified = Boolean(item.is_confirmed && item.source_place_id);
-                        return (
-                          <div
-                            key={`${day.day_number}-${idx}-${item.title}`}
-                            className="tm-timeline-stop"
-                          >
-                            <div className="tm-item-card__top">
-                              <div>
-                                <div className="tm-timeline-time tabular-nums">
-                                  {item.start_time} – {item.end_time}
-                                </div>
-                                <div className="tm-item-card__title">{item.title}</div>
-                              </div>
-                              {isVerified ? (
-                                <Badge variant="success">
-                                  <ShieldCheck size={12} style={{ marginRight: 3 }} />
-                                  Verified Place
-                                </Badge>
-                              ) : (
-                                <Badge variant="warning">
-                                  <Sparkles size={12} style={{ marginRight: 3 }} />
-                                  {item.category === "attraction"
-                                    ? "General AI Suggestion"
-                                    : "Suggested"}
-                                </Badge>
-                              )}
-                            </div>
-                            <div className="tm-item-card__meta">{item.description}</div>
-                            {(item.location_name || item.travel_distance_meters != null) && (
-                              <div
-                                className="tm-item-card__meta"
-                                style={{
-                                  display: "flex",
-                                  gap: 8,
-                                  alignItems: "center",
-                                  flexWrap: "wrap",
-                                }}
-                              >
-                                {item.location_name && (
-                                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                                    <MapPin size={12} color="#5B46F6" />
-                                    {item.location_name}
-                                  </span>
-                                )}
-                                {item.travel_distance_meters != null && (
-                                  <span className="tabular-nums">
-                                    • ~{(item.travel_distance_meters / 1000).toFixed(1)} km transfer
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                            {item.data_source_note && (
-                              <div className="tm-item-card__meta" style={{ fontSize: "0.75rem" }}>
-                                {item.data_source_note}
-                              </div>
-                            )}
+                  const getStopImage = (
+                    item: (typeof activeDayObj.items)[number],
+                    dayNumber: number,
+                    idx: number
+                  ): string | null => {
+                    const isUsable = (u?: string | null): u is string =>
+                      Boolean(u && !hasCachedImageError(u) && !failedStopUrls[u]);
+                    const titleKey = item.title.trim().toLowerCase();
+                    if (item.is_confirmed) {
+                      const existing = stopPhotoLookup.byTitle.get(titleKey);
+                      if (isUsable(existing)) return existing;
+                      const locKey = item.location_name?.trim().toLowerCase();
+                      const locImg = locKey ? stopPhotoLookup.byTitle.get(locKey) : undefined;
+                      if (isUsable(locImg)) return locImg;
+                    }
+                    const dyn = dynamicStopThumbs[`${dayNumber}-${idx}-${titleKey}`];
+                    return isUsable(dyn) ? dyn : null;
+                  };
+
+                  return (
+                    <div className="tm-itin-workspace" data-testid="itinerary-workspace">
+                      {/* Left Sticky Sidebar: Day Navigator */}
+                      <aside className="tm-itin-sidebar">
+                        <div className="tm-itin-nav-panel">
+                          <div className="tm-itin-nav-title">Day Navigator</div>
+                          <div className="tm-itin-nav-list">
+                            {days.map((day) => {
+                              const isActiveDay = day.day_number === activeDayObj.day_number;
+                              const shortDate = formatDayShortLabel(day.date, false);
+                              const dayThumbUrl =
+                                day.items
+                                  .map((it, idx) => getStopImage(it, day.day_number, idx))
+                                  .find((u) => Boolean(u)) ?? null;
+                              return (
+                                <button
+                                  key={day.day_number}
+                                  type="button"
+                                  className={`tm-itin-nav-item ${isActiveDay ? "is-active" : ""}`}
+                                  onClick={() => {
+                                    setActiveItineraryDay(day.day_number);
+                                    if (typeof document !== "undefined") {
+                                      document
+                                        .getElementById(`itinerary-day-${day.day_number}`)
+                                        ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                                    }
+                                  }}
+                                >
+                                  <div className="tm-itin-nav-thumb">
+                                    {dayThumbUrl ? (
+                                      <img
+                                        src={dayThumbUrl}
+                                        alt={`Day ${day.day_number}`}
+                                        loading="lazy"
+                                        onError={() => recordImageLoadStatus(dayThumbUrl, false)}
+                                      />
+                                    ) : (
+                                      <span>D{day.day_number}</span>
+                                    )}
+                                  </div>
+                                  <div className="tm-itin-nav-meta">
+                                    <div className="tm-itin-nav-day">
+                                      Day {day.day_number}
+                                      {shortDate ? ` • ${shortDate}` : ""}
+                                    </div>
+                                    <div className="tm-itin-nav-sub">{day.title}</div>
+                                    <div className="tm-itin-nav-count">
+                                      {day.items.length} stop{day.items.length === 1 ? "" : "s"}
+                                    </div>
+                                  </div>
+                                </button>
+                              );
+                            })}
                           </div>
-                        );
-                      })}
-                    </div>
+                        </div>
+                      </aside>
 
-                    {day.notes && <p className="tm-note-text">{day.notes}</p>}
-                  </div>
-                ))
+                      {/* Right Column: Editorial Day Timeline Cards */}
+                      <div className="tm-itin-days-col">
+                        {days.map((day) => {
+                          const dayDateText = formatDayShortLabel(day.date, true) || day.date;
+                          const dayTotalKm = day.items.reduce(
+                            (acc, it) =>
+                              acc +
+                              (typeof it.travel_distance_meters === "number" &&
+                              Number.isFinite(it.travel_distance_meters)
+                                ? it.travel_distance_meters / 1000
+                                : 0),
+                            0
+                          );
+                          return (
+                            <section
+                              key={day.day_number}
+                              id={`itinerary-day-${day.day_number}`}
+                              className="tm-itin-day-card"
+                            >
+                              <div className="tm-itin-day-card__head">
+                                <div>
+                                  <span className="tm-itin-day-card__title">
+                                    Day {day.day_number}: {day.title}
+                                  </span>
+                                  {dayDateText && (
+                                    <span className="tm-itin-day-card__date">• {dayDateText}</span>
+                                  )}
+                                </div>
+                                <div className="tm-itin-day-card__badges">
+                                  {day.weather_summary && (
+                                    <Badge variant="muted">
+                                      <Sun size={12} style={{ marginRight: 4 }} />
+                                      {day.weather_summary}
+                                    </Badge>
+                                  )}
+                                  {day.accommodation_base && (
+                                    <Badge variant="violet">Base: {day.accommodation_base}</Badge>
+                                  )}
+                                  <span className="tabular-nums">
+                                    {day.items.length} Stop{day.items.length === 1 ? "" : "s"}
+                                    {dayTotalKm > 0 ? ` • ${dayTotalKm.toFixed(1)} km total` : ""}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="tm-itin-timeline">
+                                {day.items.map((item, idx) => {
+                                  const isVerified = Boolean(item.is_confirmed && item.source_place_id);
+                                  const stopImg = getStopImage(item, day.day_number, idx);
+                                  const thumbKind =
+                                    item.category === "meal"
+                                      ? "tm-itin-thumb--meal"
+                                      : item.category === "free_time"
+                                      ? "tm-itin-thumb--free"
+                                      : "tm-itin-thumb--attraction";
+                                  return (
+                                    <div
+                                      key={`${day.day_number}-${idx}-${item.title}`}
+                                      className="tm-itin-row"
+                                    >
+                                      <span className="tm-itin-node" aria-hidden="true" />
+                                      <div className="tm-itin-stop">
+                                        <div className={`tm-itin-thumb ${stopImg ? "" : thumbKind}`}>
+                                          {stopImg ? (
+                                            <img
+                                              src={stopImg}
+                                              alt={item.title}
+                                              loading="lazy"
+                                              onError={() => {
+                                                recordImageLoadStatus(stopImg, false);
+                                                setFailedStopUrls((prev) => ({ ...prev, [stopImg]: true }));
+                                              }}
+                                            />
+                                          ) : item.category === "meal" ? (
+                                            <Utensils size={24} />
+                                          ) : item.category === "free_time" ? (
+                                            <Sparkles size={24} />
+                                          ) : (
+                                            <Landmark size={24} />
+                                          )}
+                                        </div>
+
+                                        <div>
+                                          <div className="tm-itin-stop__time tabular-nums">
+                                            {item.start_time} – {item.end_time}
+                                            {item.location_name ? ` • ${item.location_name}` : ""}
+                                          </div>
+                                          <div className="tm-itin-stop__title">{item.title}</div>
+                                          <div className="tm-itin-stop__desc">{item.description}</div>
+                                          {(item.location_name ||
+                                            item.travel_distance_meters != null ||
+                                            item.data_source_note) && (
+                                            <div className="tm-itin-stop__meta">
+                                              {item.location_name && (
+                                                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                                  <MapPin size={12} color="#5B46F6" />
+                                                  {item.location_name}
+                                                </span>
+                                              )}
+                                              {item.travel_distance_meters != null && (
+                                                <span className="tabular-nums">
+                                                  • ~{(item.travel_distance_meters / 1000).toFixed(1)} km transfer
+                                                </span>
+                                              )}
+                                              {item.data_source_note && <span>• {item.data_source_note}</span>}
+                                            </div>
+                                          )}
+                                        </div>
+
+                                        <div className="tm-itin-stop__badge">
+                                          {isVerified ? (
+                                            <Badge variant="success">
+                                              <ShieldCheck size={12} style={{ marginRight: 3 }} />
+                                              Verified Place
+                                            </Badge>
+                                          ) : (
+                                            <Badge variant="warning">
+                                              <Sparkles size={12} style={{ marginRight: 3 }} />
+                                              {item.category === "attraction"
+                                                ? "General AI Suggestion"
+                                                : "Suggested"}
+                                            </Badge>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              {day.notes && <div className="tm-itin-day-card__foot">{day.notes}</div>}
+                            </section>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()
               ) : (
                 <div className="tm-empty-visual">
                   <CalendarDays size={28} color="#5B46F6" />
@@ -838,82 +1419,177 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
               )}
 
               {visibleTransportOptions.length > 0 ? (
-                <div className="tm-item-grid">
-                  {visibleTransportOptions.map((opt, idx) => {
-                    const kind = dataKindBadge(opt.data_kind);
-                    const durationLabel = formatDurationMinutes(opt.duration_minutes);
-                    const stopsLabel =
-                      typeof opt.stops === "number"
-                        ? opt.stops === 0
-                          ? "Nonstop"
-                          : `${opt.stops} stop${opt.stops === 1 ? "" : "s"}`
-                        : null;
-                    return (
-                      <div key={`${opt.mode}-${opt.title}-${idx}`} className="tm-item-card">
-                        <div className="tm-item-card__top">
-                          <span
-                            className="tm-item-card__title"
-                            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-                          >
-                            {transportModeIcon(opt.mode)}
-                            {opt.title}
-                          </span>
-                          <Badge variant={kind.variant}>{kind.label}</Badge>
-                        </div>
-
-                        <div className="tm-item-card__badges">
-                          <Badge variant="muted">{formatModeLabel(opt.mode)}</Badge>
-                          {opt.service_number && <Badge variant="muted">#{opt.service_number}</Badge>}
-                          {opt.travel_class && <Badge variant="violet">{opt.travel_class}</Badge>}
-                          {stopsLabel && <Badge variant="muted">{stopsLabel}</Badge>}
-                        </div>
-
-                        <div className="tm-item-card__meta">
-                          {opt.carrier_or_operator ? `${opt.carrier_or_operator}` : "Carrier N/A"}
-                          {opt.route ? ` • ${opt.route}` : ""}
-                        </div>
-
-                        {(opt.departure_time || opt.arrival_time || durationLabel) && (
-                          <div className="tm-item-card__meta tabular-nums">
-                            {opt.departure_time
-                              ? `Dep ${opt.departure_time}${
-                                  opt.departure_timezone ? ` (${opt.departure_timezone})` : ""
-                                }`
-                              : ""}
-                            {opt.departure_time && opt.arrival_time ? " → " : ""}
-                            {opt.arrival_time
-                              ? `Arr ${opt.arrival_time}${
-                                  opt.arrival_timezone ? ` (${opt.arrival_timezone})` : ""
-                                }`
-                              : ""}
-                            {durationLabel && (
-                              <span style={{ display: "inline-flex", alignItems: "center", gap: 3, marginLeft: 8 }}>
-                                <Clock size={12} /> {durationLabel}
-                              </span>
+                <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
+                  {(
+                    [
+                      {
+                        leg: "outbound" as const,
+                        heading: `Outbound Options (${req.source} → ${req.destination})`,
+                        items: outboundOptions,
+                        selectedIdx: selectedOutboundIdx,
+                        onPick: setSelectedOutboundIdx,
+                      },
+                      {
+                        leg: "return" as const,
+                        heading: `Return Options (${req.destination} → ${req.source})`,
+                        items: returnOptions,
+                        selectedIdx: selectedReturnIdx,
+                        onPick: setSelectedReturnIdx,
+                      },
+                    ] as const
+                  )
+                    .filter((group) => group.items.length > 0)
+                    .map((group) => (
+                      <div key={group.leg}>
+                        <div className="tm-section__header">
+                          <h4 className="tm-section__title">
+                            {group.leg === "outbound" ? (
+                              transportModeIcon(req.transport_preference || "flight")
+                            ) : (
+                              <ArrowLeftRight size={15} color="#0284c7" />
                             )}
-                          </div>
-                        )}
-
-                        <div className="tm-item-card__meta tabular-nums" style={{ fontWeight: 600, color: "#111827" }}>
-                          {opt.price != null && opt.currency
-                            ? formatMoney(opt.price, opt.currency)
-                            : "Live pricing unavailable"}
-                          {opt.availability_status ? ` • ${opt.availability_status}` : ""}
+                            {group.heading}
+                          </h4>
+                          <Badge variant="muted">{group.items.length} option(s)</Badge>
                         </div>
+                        <div className="tm-item-grid">
+                          {group.items.map(({ option: opt, globalIndex }) => {
+                            const fareInfo = computeOptionFare(opt, req.travelers);
+                            const kind = dataKindBadge(opt.data_kind, fareInfo.total != null);
+                            const durationLabel = formatDurationMinutes(opt.duration_minutes);
+                            const optCurrency = opt.currency || currency;
+                            const isSelected = globalIndex === group.selectedIdx;
+                            const stopsLabel =
+                              typeof opt.stops === "number"
+                                ? opt.stops === 0
+                                  ? "Nonstop"
+                                  : `${opt.stops} stop${opt.stops === 1 ? "" : "s"}`
+                                : null;
+                            return (
+                              <div
+                                key={`${group.leg}-${opt.mode}-${opt.title}-${globalIndex}`}
+                                className="tm-item-card"
+                                style={
+                                  isSelected
+                                    ? {
+                                        borderColor: "#5B46F6",
+                                        boxShadow: "0 0 0 2px rgba(91, 70, 246, 0.14)",
+                                      }
+                                    : undefined
+                                }
+                              >
+                                <div className="tm-item-card__top">
+                                  <span
+                                    className="tm-item-card__title"
+                                    style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                                  >
+                                    {transportModeIcon(opt.mode)}
+                                    {opt.title}
+                                  </span>
+                                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                    {isSelected && (
+                                      <Badge variant="success">
+                                        {group.leg === "outbound" ? "Selected Outbound" : "Selected Return"}
+                                      </Badge>
+                                    )}
+                                    <Badge variant={kind.variant}>{kind.label}</Badge>
+                                  </div>
+                                </div>
 
-                        {opt.external_url && (
-                          <a
-                            className="tm-ext-link"
-                            href={opt.external_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            Verify availability &amp; book externally <ExternalLink size={12} />
-                          </a>
-                        )}
+                                <div className="tm-item-card__badges">
+                                  <Badge variant="muted">{formatModeLabel(opt.mode)}</Badge>
+                                  {opt.service_number && <Badge variant="muted">#{opt.service_number}</Badge>}
+                                  {opt.travel_class && <Badge variant="violet">{opt.travel_class}</Badge>}
+                                  {stopsLabel && <Badge variant="muted">{stopsLabel}</Badge>}
+                                </div>
+
+                                <div className="tm-item-card__meta">
+                                  {opt.carrier_or_operator ? `${opt.carrier_or_operator}` : "Carrier N/A"}
+                                  {opt.route ? ` • ${opt.route}` : ""}
+                                </div>
+
+                                {(opt.departure_time || opt.arrival_time || durationLabel) && (
+                                  <div className="tm-item-card__meta tabular-nums">
+                                    {opt.departure_time
+                                      ? `Dep ${opt.departure_time}${
+                                          opt.departure_timezone ? ` (${opt.departure_timezone})` : ""
+                                        }`
+                                      : ""}
+                                    {opt.departure_time && opt.arrival_time ? " → " : ""}
+                                    {opt.arrival_time
+                                      ? `Arr ${opt.arrival_time}${
+                                          opt.arrival_timezone ? ` (${opt.arrival_timezone})` : ""
+                                        }`
+                                      : ""}
+                                    {durationLabel && (
+                                      <span
+                                        style={{
+                                          display: "inline-flex",
+                                          alignItems: "center",
+                                          gap: 3,
+                                          marginLeft: 8,
+                                        }}
+                                      >
+                                        <Clock size={12} /> {durationLabel}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+
+                                <div
+                                  className="tm-item-card__meta tabular-nums"
+                                  style={{ fontWeight: 700, color: "#111827" }}
+                                >
+                                  {fareInfo.total != null
+                                    ? `${formatMoney(fareInfo.total, optCurrency)} total`
+                                    : opt.mode === "flight"
+                                    ? "Schedule only - price not available"
+                                    : "Live pricing unavailable"}
+                                  {fareInfo.perPerson != null
+                                    ? ` (${formatMoney(fareInfo.perPerson, optCurrency)} / person)`
+                                    : ""}
+                                  {opt.availability_status ? ` • ${opt.availability_status}` : ""}
+                                </div>
+
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "space-between",
+                                    gap: 8,
+                                    flexWrap: "wrap",
+                                    marginTop: 4,
+                                  }}
+                                >
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={isSelected ? "secondary" : "primary"}
+                                    disabled={isSelected}
+                                    onClick={() => group.onPick(globalIndex)}
+                                  >
+                                    {isSelected
+                                      ? `Active ${group.leg === "outbound" ? "Outbound" : "Return"}`
+                                      : `Select as ${group.leg === "outbound" ? "Outbound" : "Return"}`}
+                                  </Button>
+
+                                  {opt.external_url && (
+                                    <a
+                                      className="tm-ext-link"
+                                      href={opt.external_url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                    >
+                                      Verify availability &amp; book <ExternalLink size={12} />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
-                    );
-                  })}
+                    ))}
                 </div>
               ) : (
                 <div className="tm-empty-visual">
@@ -938,84 +1614,443 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
           )}
 
           {/* STAYS & PLACES TAB */}
-          {activeTab === "stays" && (
+          {activeTab === "stays" && (() => {
+            const validHotels = finalResp.hotels.accommodations.filter(
+              (h) => h.name && !/^[0-9a-f]{20,}$/i.test(h.name.trim())
+            );
+            const validAttractions = finalResp.destination_activities.activities.filter(
+              (act) => act.name && !/^[0-9a-f]{20,}$/i.test(act.name.trim())
+            );
+            const q = staySearchQuery.trim().toLowerCase();
+            const isApartmentStay = (h: typeof validHotels[number]) =>
+              /apartment|suite|home|villa|hostel|guest/i.test(`${h.category || ""} ${h.name}`);
+            const countLuxury = validHotels.filter((h) => (h.stars ?? 0) >= 5).length;
+            const countPremium = validHotels.filter((h) => h.stars === 4).length;
+            const countApartments = validHotels.filter((h) => isApartmentStay(h)).length;
+            const countBudget = validHotels.filter(
+              (h) => !isApartmentStay(h) && (h.stars ?? 0) < 4
+            ).length;
+            const availableAmenities = Array.from(
+              new Set(
+                validHotels
+                  .flatMap((h) => h.amenities || [])
+                  .map((a) => a.trim())
+                  .filter(Boolean)
+              )
+            ).slice(0, 12);
+            const dateDiffNights = req.return_date && req.departure_date
+              ? Math.round(
+                  (new Date(req.return_date).getTime() - new Date(req.departure_date).getTime()) /
+                    86_400_000
+                )
+              : 0;
+            const stayNights = Math.max(
+              1,
+              Number.isFinite(dateDiffNights) && dateDiffNights > 0
+                ? dateDiffNights
+                : Math.max(1, (finalResp.itinerary.days.length || 2) - 1)
+            );
+
+            const filteredHotels = validHotels
+              .filter((h) => {
+                if (stayCategoryChip === "places") return false;
+                if (stayCategoryChip === "luxury" && (h.stars ?? 0) < 5) return false;
+                if (stayCategoryChip === "premium" && h.stars !== 4) return false;
+                if (stayCategoryChip === "apartments" && !isApartmentStay(h)) return false;
+                if (stayCategoryChip === "budget" && (isApartmentStay(h) || (h.stars ?? 0) >= 4)) return false;
+                if (stayMinRating > 0 && (h.rating ?? 0) < stayMinRating) return false;
+                if (stayPriceBand !== "all") {
+                  const p = h.price_per_night;
+                  if (p == null) return false;
+                  if (stayPriceBand === "under_3000" && p >= 3000) return false;
+                  if (stayPriceBand === "3000_9000" && (p < 3000 || p > 9000)) return false;
+                  if (stayPriceBand === "over_9000" && p <= 9000) return false;
+                }
+                if (stayAmenityFilter !== "all") {
+                  const amList = (h.amenities || []).map((a) => a.toLowerCase());
+                  if (!amList.some((a) => a.includes(stayAmenityFilter.toLowerCase()))) return false;
+                }
+                if (q) {
+                  const hay = `${h.name} ${h.address || ""} ${h.category || ""} ${(h.amenities || []).join(" ")}`.toLowerCase();
+                  if (!hay.includes(q)) return false;
+                }
+                return true;
+              })
+              .sort((a, b) => {
+                if (staySortBy === "price_asc") {
+                  const pa = a.price_per_night ?? a.total_price ?? Number.POSITIVE_INFINITY;
+                  const pb = b.price_per_night ?? b.total_price ?? Number.POSITIVE_INFINITY;
+                  return pa - pb;
+                }
+                if (staySortBy === "price_desc") {
+                  const pa = a.price_per_night ?? a.total_price ?? -1;
+                  const pb = b.price_per_night ?? b.total_price ?? -1;
+                  return pb - pa;
+                }
+                if (staySortBy === "rating_desc") {
+                  return (b.rating ?? -1) - (a.rating ?? -1);
+                }
+                const da = a.distance_meters ?? Number.POSITIVE_INFINITY;
+                const db = b.distance_meters ?? Number.POSITIVE_INFINITY;
+                return da - db;
+              });
+
+            const filteredAttractions = validAttractions.filter((act) => {
+              if (!q) return true;
+              const hay = `${act.name} ${act.address || ""} ${act.category || ""}`.toLowerCase();
+              return hay.includes(q);
+            });
+
+            const pillStyle = (active: boolean): React.CSSProperties => ({
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "8px 15px",
+              borderRadius: 999,
+              border: `1px solid ${active ? "#5B46F6" : "#CBD5E1"}`,
+              background: active ? "#5B46F6" : "#FFFFFF",
+              color: active ? "#FFFFFF" : "#334155",
+              fontSize: 13,
+              fontWeight: 600,
+              lineHeight: 1.25,
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+              boxShadow: active ? "0 2px 8px rgba(91, 70, 246, 0.25)" : "none",
+            });
+
+            return (
             <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-              {(req.include_hotel_recommendations || finalResp.hotels.accommodations.length > 0) && (
+              {/* Search & Filter Toolbar */}
+              <div className="tm-stays-toolbar">
+                <div className="tm-stays-search-row">
+                  <div className="tm-stays-search-box">
+                    <Search size={16} color="#64748b" />
+                    <input
+                      type="text"
+                      value={staySearchQuery}
+                      onChange={(e) => setStaySearchQuery(e.target.value)}
+                      placeholder={`Search hotels, resorts, guesthouses or sights near ${req.destination}...`}
+                      aria-label="Search stays and places"
+                    />
+                  </div>
+                  <div className="tm-map-filter-pills" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className={`tm-pill-btn ${stayCategoryChip === "all" ? "is-active" : ""}`}
+                      style={pillStyle(stayCategoryChip === "all")}
+                      onClick={() => setStayCategoryChip("all")}
+                    >
+                      All Stays ({validHotels.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={`tm-pill-btn ${stayCategoryChip === "luxury" ? "is-active" : ""}`}
+                      style={pillStyle(stayCategoryChip === "luxury")}
+                      onClick={() => setStayCategoryChip("luxury")}
+                    >
+                      5-Star &amp; Luxury ({countLuxury})
+                    </button>
+                    <button
+                      type="button"
+                      className={`tm-pill-btn ${stayCategoryChip === "premium" ? "is-active" : ""}`}
+                      style={pillStyle(stayCategoryChip === "premium")}
+                      onClick={() => setStayCategoryChip("premium")}
+                    >
+                      Premium 4-Star ({countPremium})
+                    </button>
+                    <button
+                      type="button"
+                      className={`tm-pill-btn ${stayCategoryChip === "budget" ? "is-active" : ""}`}
+                      style={pillStyle(stayCategoryChip === "budget")}
+                      onClick={() => setStayCategoryChip("budget")}
+                    >
+                      Budget Friendly ({countBudget})
+                    </button>
+                    <button
+                      type="button"
+                      className={`tm-pill-btn ${stayCategoryChip === "apartments" ? "is-active" : ""}`}
+                      style={pillStyle(stayCategoryChip === "apartments")}
+                      onClick={() => setStayCategoryChip("apartments")}
+                    >
+                      Serviced Apartments ({countApartments})
+                    </button>
+                    <button
+                      type="button"
+                      className={`tm-pill-btn ${stayCategoryChip === "places" ? "is-active" : ""}`}
+                      style={pillStyle(stayCategoryChip === "places")}
+                      onClick={() => setStayCategoryChip("places")}
+                    >
+                      Places &amp; Sights ({validAttractions.length})
+                    </button>
+                  </div>
+                </div>
+
+                <div className="tm-stays-filter-row">
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <label className="tm-stays-select">
+                      Price:
+                      <select
+                        value={stayPriceBand}
+                        onChange={(e) => setStayPriceBand(e.target.value as typeof stayPriceBand)}
+                        aria-label="Filter by price range"
+                      >
+                        <option value="all">Any</option>
+                        <option value="under_3000">Under ₹3,000</option>
+                        <option value="3000_9000">₹3,000 – ₹9,000</option>
+                        <option value="over_9000">₹9,000+</option>
+                      </select>
+                    </label>
+                    <label className="tm-stays-select">
+                      Rating:
+                      <select
+                        value={stayMinRating}
+                        onChange={(e) => setStayMinRating(Number(e.target.value))}
+                        aria-label="Filter by minimum rating"
+                      >
+                        <option value={0}>Any</option>
+                        <option value={4}>4.0+ ★</option>
+                        <option value={4.5}>4.5+ ★</option>
+                      </select>
+                    </label>
+                    <label className="tm-stays-select">
+                      Amenities:
+                      <select
+                        value={stayAmenityFilter}
+                        onChange={(e) => setStayAmenityFilter(e.target.value)}
+                        aria-label="Filter by amenity"
+                      >
+                        <option value="all">All</option>
+                        {availableAmenities.map((am) => (
+                          <option key={am} value={am}>
+                            {am}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  <label className="tm-stays-select">
+                    Sort by:
+                    <select
+                      value={staySortBy}
+                      onChange={(e) => setStaySortBy(e.target.value as typeof staySortBy)}
+                      aria-label="Sort stays"
+                    >
+                      <option value="price_asc">Price: Low to High</option>
+                      <option value="price_desc">Price: High to Low</option>
+                      <option value="rating_desc">Rating: High to Low</option>
+                      <option value="distance_asc">Distance: Nearest</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              {stayCategoryChip !== "places" && (req.include_hotel_recommendations || validHotels.length > 0) && (
                 <div>
                   <div className="tm-section__header">
                     <h4 className="tm-section__title">
                       <BedDouble size={16} color="#5B46F6" />
-                      Recommended Stays
+                      Recommended Stays ({filteredHotels.length})
                     </h4>
                     <Badge variant="muted">
                       {finalResp.hotels.supports_live_pricing
                         ? "Live Rates Available"
-                        : "Geoapify Discovery Only • No Live Pricing/Booking"}
+                        : "Geoapify Discovery Only • Price Unavailable"}
                     </Badge>
                   </div>
-                  {finalResp.hotels.accommodations.length > 0 ? (
-                    <div className="tm-item-grid">
-                      {finalResp.hotels.accommodations.map((hotel, idx) => {
-                        const kind = dataKindBadge(hotel.data_kind);
+                  {filteredHotels.length > 0 ? (
+                    <div className="tm-stay-list">
+                      {filteredHotels.map((hotel, idx) => {
                         const distLabel = formatDistanceMeters(hotel.distance_meters);
+                        const cleanCat =
+                          hotel.category && !/^(natural|building)$/i.test(hotel.category.trim())
+                            ? hotel.category
+                            : null;
+                        const hotelCurr = hotel.currency || currency;
+                        const mapsHref =
+                          hotel.coordinates &&
+                          Number.isFinite(hotel.coordinates.latitude) &&
+                          Number.isFinite(hotel.coordinates.longitude)
+                            ? `https://www.google.com/maps?q=${hotel.coordinates.latitude},${hotel.coordinates.longitude}`
+                            : null;
+                        const stayKey = `${hotel.name}-${hotel.provider_id}-${idx}`;
+                        const isSelected = selectedStayKey === stayKey;
+                        const imgFailed = hotel.image_url ? Boolean(failedStopUrls[hotel.image_url]) : true;
+                        const showPhoto = Boolean(hotel.image_url) && !imgFailed;
+
+                        const highlightLabel =
+                          hotel.stars === 5
+                            ? idx === 0
+                              ? "Top Match • 5-Star Luxury"
+                              : "5-Star Luxury"
+                            : hotel.stars === 4
+                            ? "Best Value • 4-Star Premium"
+                            : hotel.stars === 3
+                            ? "Budget Favorite • 3-Star Smart"
+                            : (hotel.rating ?? 0) >= 4.5
+                            ? "Highly Rated Stay"
+                            : hotel.price_per_night != null
+                            ? "Verified Rate"
+                            : "Discovery Listing";
+
                         return (
-                          <div key={`${hotel.name}-${idx}`} className="tm-item-card">
-                            <VerifiedPlaceMedia imageUrl={hotel.image_url} title={hotel.name} />
-                            <div className="tm-item-card__top">
-                              <span className="tm-item-card__title">{hotel.name}</span>
-                              <Badge variant={kind.variant}>{kind.label}</Badge>
-                            </div>
-
-                            <div className="tm-item-card__badges">
-                              {hotel.category && <Badge variant="muted">{hotel.category}</Badge>}
-                              {typeof hotel.stars === "number" && (
-                                <Badge variant="violet">
-                                  <Star size={11} style={{ marginRight: 3 }} />
-                                  {hotel.stars}-Star
-                                </Badge>
+                          <div
+                            key={stayKey}
+                            className={`tm-stay-row-card ${isSelected ? "is-selected" : ""}`}
+                          >
+                            <div className="tm-stay-row-card__photo">
+                              {showPhoto ? (
+                                <img
+                                  src={hotel.image_url as string}
+                                  alt={hotel.name}
+                                  loading="lazy"
+                                  onError={() =>
+                                    setFailedStopUrls((prev) => ({
+                                      ...prev,
+                                      [hotel.image_url as string]: true,
+                                    }))
+                                  }
+                                />
+                              ) : (
+                                <div className="tm-stay-row-card__photo-fallback">
+                                  <BedDouble size={28} />
+                                </div>
                               )}
-                              {hotel.amenities?.map((am) => (
-                                <Badge key={am} variant="success">
-                                  {am}
-                                </Badge>
-                              ))}
-                              {distLabel && <Badge variant="muted">{distLabel}</Badge>}
                             </div>
 
-                            {hotel.address && (
-                              <div className="tm-item-card__meta">
-                                <MapPin size={12} style={{ verticalAlign: "text-bottom", marginRight: 4 }} />
-                                {hotel.address}
+                            <div className="tm-stay-row-card__body">
+                              <div className="tm-item-card__badges">
+                                <span className="tm-stay-highlight-pill">
+                                  <Sparkles size={11} />
+                                  {highlightLabel}
+                                </span>
                               </div>
-                            )}
-                            {hotel.phone && (
-                              <div className="tm-item-card__meta">
-                                <Phone size={12} style={{ verticalAlign: "text-bottom", marginRight: 4 }} />
-                                {hotel.phone}
+
+                              <h5 className="tm-stay-row-card__title">{hotel.name}</h5>
+
+                              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 13 }}>
+                                {typeof hotel.rating === "number" && (
+                                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: 700, color: "#0f172a" }}>
+                                    <Star size={13} fill="#f59e0b" color="#f59e0b" />
+                                    {hotel.rating.toFixed(1)}
+                                    {typeof hotel.reviews === "number" && (
+                                      <span style={{ fontWeight: 500, color: "#64748b" }}>
+                                        ({hotel.reviews.toLocaleString("en-IN")} reviews)
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
+                                {(typeof hotel.stars === "number" || cleanCat) && (
+                                  <span style={{ color: "#475569" }}>
+                                    {typeof hotel.rating === "number" ? "• " : ""}
+                                    {typeof hotel.stars === "number" ? `${hotel.stars}-Star ` : ""}
+                                    {cleanCat || "Hotel"}
+                                  </span>
+                                )}
                               </div>
-                            )}
-                            <div className="tm-item-card__meta">
-                              {hotel.is_bookable
-                                ? "External booking available"
-                                : "Discovery listing only (room availability & rates not live)"}
+
+                              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5, color: "#475569" }}>
+                                {distLabel && (
+                                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                    <MapPin size={13} color="#5B46F6" />
+                                    {distLabel}
+                                  </span>
+                                )}
+                                {hotel.address && (
+                                  <span>{distLabel ? "• " : ""}{hotel.address}</span>
+                                )}
+                                {hotel.phone && (
+                                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                    • <Phone size={12} /> {hotel.phone}
+                                  </span>
+                                )}
+                                {mapsHref && (
+                                  <a
+                                    className="tm-ext-link"
+                                    style={{ fontSize: 12 }}
+                                    href={mapsHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                  >
+                                    Open in Maps <ExternalLink size={11} />
+                                  </a>
+                                )}
+                              </div>
+
+                              {hotel.amenities && hotel.amenities.length > 0 && (
+                                <div className="tm-item-card__badges" style={{ marginTop: 2 }}>
+                                  {hotel.amenities.slice(0, 6).map((am) => (
+                                    <span key={am} className="tm-amenity-chip">
+                                      {am}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
-                            {hotel.website && (
-                              <a
-                                className="tm-ext-link"
-                                href={hotel.website}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                Visit property website <ExternalLink size={12} />
-                              </a>
-                            )}
+
+                            <div className="tm-stay-row-card__aside">
+                              <div className="tm-stay-price-stack">
+                                <div className="tm-stay-price-main tabular-nums">
+                                  {hotel.price_per_night != null ? (
+                                    <span style={{ fontSize: 18, fontWeight: 800, color: "#0f172a" }}>
+                                      {formatMoney(hotel.price_per_night, hotelCurr)} / night
+                                    </span>
+                                  ) : hotel.total_price != null ? (
+                                    <span style={{ fontSize: 18, fontWeight: 800, color: "#0f172a" }}>
+                                      {formatMoney(hotel.total_price, hotelCurr)} total
+                                    </span>
+                                  ) : (
+                                    <span style={{ fontSize: 14, fontWeight: 700, color: "#64748b" }}>
+                                      Price unavailable
+                                    </span>
+                                  )}
+                                </div>
+
+                                {hotel.price_per_night != null && hotel.total_price != null && (
+                                  <div style={{ fontSize: 12, color: "#64748b" }} className="tabular-nums">
+                                    {formatMoney(hotel.total_price, hotelCurr)} total ({stayNights} nights)
+                                  </div>
+                                )}
+
+                                <div style={{ fontSize: 11, color: "#64748b" }}>
+                                  {hotel.is_bookable
+                                    ? `Live rate via ${hotel.provider_id}`
+                                    : `Discovery via ${hotel.provider_id}`}
+                                </div>
+                              </div>
+
+                              <div className="tm-stay-actions-stack">
+                                {(hotel.website || mapsHref) && (
+                                  <a
+                                    className="tm-btn tm-btn--outline"
+                                    style={{ justifyContent: "center", textDecoration: "none", fontSize: 13, padding: "8px 12px" }}
+                                    href={(hotel.website || mapsHref) as string}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                  >
+                                    View Details
+                                  </a>
+                                )}
+                                <button
+                                  type="button"
+                                  className={isSelected ? "tm-btn tm-btn--outline" : "tm-btn tm-btn--primary"}
+                                  style={{ justifyContent: "center", fontSize: 13, padding: "8px 12px" }}
+                                  onClick={() => setSelectedStayKey(isSelected ? null : stayKey)}
+                                >
+                                  {isSelected ? "Selected ✓" : "Add to Trip"}
+                                </button>
+                              </div>
+                            </div>
                           </div>
                         );
                       })}
                     </div>
                   ) : (
                     <p className="tm-note-text">
-                      Stay recommendations are currently unavailable for this search.
+                      {validHotels.length > 0
+                        ? "No stays match your active search or rating filter."
+                        : finalResp.hotels.notes[0] ||
+                          "No stay properties matched this search across configured hotel providers."}
                     </p>
                   )}
                 </div>
@@ -1028,47 +2063,73 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                     Verified Attractions &amp; Local Places
                   </h4>
                   <Badge variant="muted">
-                    {finalResp.destination_activities.activities.length} place(s)
+                    {filteredAttractions.length} place(s)
                   </Badge>
                 </div>
-                {finalResp.destination_activities.activities.length > 0 ? (
+                {filteredAttractions.length > 0 ? (
                   <div className="tm-item-grid">
-                    {finalResp.destination_activities.activities.map((act, idx) => {
+                    {filteredAttractions.map((act, idx) => {
                       const kind = dataKindBadge(act.data_kind);
                       const distLabel = formatDistanceMeters(act.distance_meters);
+                      const cleanActCat =
+                        act.category && !/^(natural|building)$/i.test(act.category.trim())
+                          ? act.category
+                          : null;
+                      const actMapsHref =
+                        act.coordinates &&
+                        Number.isFinite(act.coordinates.latitude) &&
+                        Number.isFinite(act.coordinates.longitude)
+                          ? `https://www.google.com/maps?q=${act.coordinates.latitude},${act.coordinates.longitude}`
+                          : null;
                       return (
                         <div key={`${act.name}-${idx}`} className="tm-item-card">
                           <VerifiedPlaceMedia imageUrl={act.image_url} title={act.name} />
                           <div className="tm-item-card__top">
                             <span className="tm-item-card__title">{act.name}</span>
-                            <Badge variant={kind.variant}>{kind.label}</Badge>
+                            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                              <Badge variant="muted">{act.provider_id}</Badge>
+                              <Badge variant={kind.variant}>{kind.label}</Badge>
+                            </div>
                           </div>
                           <div className="tm-item-card__badges">
-                            {act.category && <Badge variant="muted">{act.category}</Badge>}
+                            {cleanActCat && <Badge variant="muted">{cleanActCat}</Badge>}
                             {distLabel && <Badge variant="muted">{distLabel}</Badge>}
                           </div>
                           {act.address && <div className="tm-item-card__meta">{act.address}</div>}
                           {act.opening_hours && (
                             <div className="tm-item-card__meta">Hours: {act.opening_hours}</div>
                           )}
-                          {act.website && (
-                            <a
-                              className="tm-ext-link"
-                              href={act.website}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              Attraction details <ExternalLink size={12} />
-                            </a>
-                          )}
+                          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+                            {act.website && (
+                              <a
+                                className="tm-ext-link"
+                                href={act.website}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                Attraction details <ExternalLink size={12} />
+                              </a>
+                            )}
+                            {actMapsHref && (
+                              <a
+                                className="tm-ext-link"
+                                href={actMapsHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                Open in Maps <ExternalLink size={12} />
+                              </a>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
                   </div>
                 ) : (
                   <p className="tm-note-text">
-                    No verified destination attractions were returned; general AI suggestions are shown in
-                    the Itinerary tab.
+                    {validAttractions.length > 0
+                      ? "No attractions match your search query."
+                      : "No verified destination attractions were returned; general AI suggestions are shown in the Itinerary tab."}
                   </p>
                 )}
               </div>
@@ -1102,13 +2163,19 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* BUDGET TAB */}
-          {activeTab === "budget" && (
+          {activeTab === "budget" && effectiveBudget && (
             <div>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginBottom: 14 }}>
-                <Badge variant={fitBadge.variant}>{fitBadge.label}</Badge>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  <Badge variant={fitBadge.variant}>{fitBadge.label}</Badge>
+                  {budgetSnapshot?.transportChanged && (
+                    <Badge variant="violet">Recalculated for Selected Transport</Badge>
+                  )}
+                </div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   {quotedTotal != null && quotedTotal > 0 && (
                     <Badge variant="success" >
@@ -1141,16 +2208,16 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                 <div className="tm-summary-kpi">
                   <span className="tm-summary-kpi__label">Per Traveler</span>
                   <span className="tm-summary-kpi__value tabular-nums">
-                    {finalResp.budget.per_person_estimated != null
-                      ? formatMoney(finalResp.budget.per_person_estimated, currency)
+                    {effectiveBudget.per_person_estimated != null
+                      ? formatMoney(effectiveBudget.per_person_estimated, currency)
                       : "Unavailable"}
                   </span>
                 </div>
                 <div className="tm-summary-kpi">
                   <span className="tm-summary-kpi__label">Remaining Margin</span>
                   <span className="tm-summary-kpi__value tabular-nums">
-                    {finalResp.budget.budget_delta != null
-                      ? formatMoney(finalResp.budget.budget_delta, currency)
+                    {effectiveBudget.budget_delta != null
+                      ? formatMoney(effectiveBudget.budget_delta, currency)
                       : "Unavailable"}
                   </span>
                 </div>
@@ -1182,18 +2249,18 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                 </div>
               )}
 
-              {finalResp.budget.llm_guidance && (
+              {effectiveBudget.llm_guidance && (
                 <div className="tm-alert tm-alert--violet" style={{ marginBottom: 16 }}>
                   <Sparkles size={16} style={{ flexShrink: 0, marginTop: 2 }} />
                   <div>
-                    <strong>AI Budget Planning Guidance:</strong> {finalResp.budget.llm_guidance}
+                    <strong>AI Budget Planning Guidance:</strong> {effectiveBudget.llm_guidance}
                   </div>
                 </div>
               )}
 
-              {finalResp.budget.categories.length > 0 && (
+              {effectiveBudget.categories.length > 0 && (
                 <div className="tm-item-grid">
-                  {finalResp.budget.categories.map((cat) => {
+                  {effectiveBudget.categories.map((cat) => {
                     const share =
                       estimatedTotal && estimatedTotal > 0
                         ? Math.min(100, Math.round((cat.estimated_amount / estimatedTotal) * 100))

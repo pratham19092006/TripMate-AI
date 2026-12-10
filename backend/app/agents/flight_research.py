@@ -1,6 +1,8 @@
+import asyncio
+import logging
 import re
 from datetime import date, datetime, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import httpx
 
@@ -21,6 +23,8 @@ from app.services.providers import (
     ProviderRegistry,
     get_provider_registry,
 )
+
+logger = logging.getLogger(__name__)
 
 _PAREN_IATA_RE = re.compile(r"\(([A-Za-z]{3})\)")
 _TRAILING_IATA_RE = re.compile(r"(?:^|[\s,\-/])([A-Za-z]{3})$")
@@ -88,6 +92,48 @@ def resolve_iata_code(raw_location: str) -> str:
 
 def _sanitize_message(message: str) -> str:
     return _SECRET_QUERY_RE.sub(r"\1=[REDACTED]", message)
+
+
+def _deduplicate_offers(offers: List[FlightOffer]) -> List[FlightOffer]:
+    """Deduplicate normalized flight offers across providers, keeping cheapest valid fare."""
+    by_key: Dict[Tuple[Any, ...], FlightOffer] = {}
+    ordered_keys: List[Tuple[Any, ...]] = []
+    for offer in offers:
+        seg_key = tuple(
+            (
+                str(s.flight_number or s.carrier_code or s.carrier_name or "").strip().upper(),
+                str(s.origin_iata or "").strip().upper(),
+                str(s.destination_iata or "").strip().upper(),
+                str(s.departure_time or "")[:16],
+            )
+            for s in (offer.segments or [])
+        )
+        key = seg_key or (offer.provider_id, offer.offer_id, offer.total_price)
+        existing = by_key.get(key)
+        if existing is None:
+            by_key[key] = offer
+            ordered_keys.append(key)
+        elif offer.total_price > 0 and (existing.total_price <= 0 or offer.total_price < existing.total_price):
+            by_key[key] = offer
+    return [by_key[k] for k in ordered_keys]
+
+
+def _deduplicate_schedules(schedules: List[FlightScheduleRecord]) -> List[FlightScheduleRecord]:
+    """Deduplicate non-priced flight schedules across OAG/Aviationstack providers."""
+    seen: set[Tuple[Any, ...]] = set()
+    deduped: List[FlightScheduleRecord] = []
+    for sched in schedules:
+        key = (
+            str(sched.flight_number or "").strip().upper(),
+            str(sched.origin_iata or "").strip().upper(),
+            str(sched.destination_iata or "").strip().upper(),
+            str(sched.scheduled_departure or sched.departure_time or "")[:16],
+        )
+        if key in seen and sched.flight_number:
+            continue
+        seen.add(key)
+        deduped.append(sched)
+    return deduped
 
 
 class FlightResearchAgent(BaseAgent):
@@ -172,84 +218,201 @@ class FlightResearchAgent(BaseAgent):
         schedule_adapters = [a for a in adapters if a.supports(FlightCapability.FLIGHT_SCHEDULES)]
 
         offers: List[FlightOffer] = []
+        return_offers: List[FlightOffer] = []
         schedules: List[FlightScheduleRecord] = []
+        return_schedules: List[FlightScheduleRecord] = []
         providers_queried: List[str] = []
         provider_errors: List[Dict[str, Any]] = []
         primary_provider: Optional[str] = None
+        failed_offer_pids: set[str] = set()
 
-        offer_query = FlightOfferQuery(
-            origin_iata=origin_iata,
-            destination_iata=destination_iata,
-            departure_date=departure_dt,
-            return_date=return_dt,
-            adults=adults,
-            currency=currency,
-        )
-
-        # 1. Commercial flight offer search with controlled fallback
-        for adapter in offer_adapters:
-            pid = adapter.provider.provider_id
-            providers_queried.append(pid)
-            try:
-                found_offers = await adapter.search_offers(offer_query)
-            except ProviderError as exc:
-                safe_msg = _sanitize_message(str(exc))
-                provider_errors.append(
-                    {
-                        "provider_id": pid,
-                        "capability": FlightCapability.COMMERCIAL_OFFERS.value,
-                        "category": exc.category.value,
-                        "retryable": exc.retryable,
-                        "message": safe_msg,
-                    }
-                )
-                warnings.append(
-                    f"Flight offer provider '{pid}' failed ({exc.category.value}); checking fallback."
-                )
-                continue
-
-            if found_offers:
-                offers = found_offers
-                primary_provider = pid
-                break
-            warnings.append(f"Flight offer provider '{pid}' returned 0 offers.")
-
-        # 2. Schedule-only fallback only when commercial offer providers returned nothing
-        if not offers and schedule_adapters:
-            sched_query = FlightScheduleQuery(
-                origin_iata=origin_iata,
-                destination_iata=destination_iata,
-                departure_date=departure_dt,
-            )
-            for adapter in schedule_adapters:
-                pid = adapter.provider.provider_id
+        def mark_queried(pid: str) -> None:
+            if pid not in providers_queried:
                 providers_queried.append(pid)
+
+        async def _search_leg_offers(
+            leg_query: FlightOfferQuery,
+            *,
+            preferred_pid: Optional[str] = None,
+            skip_pids: Optional[set[str]] = None,
+            record_errors: bool = True,
+        ) -> Tuple[List[FlightOffer], Optional[str]]:
+            ordered = offer_adapters
+            if preferred_pid:
+                ordered = [a for a in offer_adapters if a.provider.provider_id == preferred_pid] + [
+                    a for a in offer_adapters if a.provider.provider_id != preferred_pid
+                ]
+            for adapter in ordered:
+                pid = adapter.provider.provider_id
+                if skip_pids and pid in skip_pids:
+                    continue
+                mark_queried(pid)
                 try:
-                    found_schedules = await adapter.search_schedules(sched_query)
+                    found_offers = await adapter.search_offers(leg_query)
                 except ProviderError as exc:
-                    safe_msg = _sanitize_message(str(exc))
-                    provider_errors.append(
+                    failed_offer_pids.add(pid)
+                    if record_errors:
+                        safe_msg = _sanitize_message(str(exc))
+                        provider_errors.append(
+                            {
+                                "provider_id": pid,
+                                "capability": FlightCapability.COMMERCIAL_OFFERS.value,
+                                "category": exc.category.value,
+                                "retryable": exc.retryable,
+                                "message": safe_msg,
+                            }
+                        )
+                    warnings.append(
+                        f"Flight offer provider '{pid}' failed ({exc.category.value}); checking fallback."
+                    )
+                    continue
+
+                priced_only = [
+                    o for o in found_offers if o.total_price is not None and o.total_price > 0
+                ]
+                if priced_only:
+                    sorted_offers = sorted(
+                        _deduplicate_offers(priced_only),
+                        key=lambda o: o.total_price if o.total_price is not None else float("inf"),
+                    )
+                    return sorted_offers, pid
+                warnings.append(f"Flight offer provider '{pid}' returned 0 priced offers.")
+            return [], None
+
+        async def _search_leg_schedules_parallel(
+            sched_query: FlightScheduleQuery,
+        ) -> Tuple[List[FlightScheduleRecord], Optional[str]]:
+            if not schedule_adapters:
+                return [], None
+            for adapter in schedule_adapters:
+                mark_queried(adapter.provider.provider_id)
+
+            raw_results = await asyncio.gather(
+                *(adapter.search_schedules(sched_query) for adapter in schedule_adapters),
+                return_exceptions=True,
+            )
+            combined: List[FlightScheduleRecord] = []
+            sched_primary: Optional[str] = None
+            sched_errors: List[Dict[str, Any]] = []
+            for adapter, result in zip(schedule_adapters, raw_results):
+                pid = adapter.provider.provider_id
+                if isinstance(result, ProviderError):
+                    safe_msg = _sanitize_message(str(result))
+                    sched_errors.append(
                         {
                             "provider_id": pid,
                             "capability": FlightCapability.FLIGHT_SCHEDULES.value,
-                            "category": exc.category.value,
-                            "retryable": exc.retryable,
+                            "category": result.category.value,
+                            "retryable": result.retryable,
                             "message": safe_msg,
                         }
                     )
                     warnings.append(
-                        f"Schedule fallback provider '{pid}' failed ({exc.category.value})."
+                        f"Schedule fallback provider '{pid}' failed ({result.category.value})."
                     )
                     continue
+                if isinstance(result, Exception):
+                    warnings.append(f"Schedule fallback provider '{pid}' failed unexpectedly.")
+                    continue
+                if result:
+                    if sched_primary is None:
+                        sched_primary = pid
+                    combined.extend(result)
+                else:
+                    warnings.append(f"Schedule provider '{pid}' returned 0 schedules.")
+            if not combined:
+                provider_errors.extend(sched_errors)
+            return _deduplicate_schedules(combined), sched_primary
 
-                if found_schedules:
-                    schedules = found_schedules
-                    primary_provider = pid
-                    warnings.append(
-                        "No priced commercial flight offers were available; returned non-priced flight schedules as fallback."
+        # 1. Outbound commercial flight offers (one-way type=2)
+        cabin_class = str(state.get("cabin_class") or "ECONOMY").strip() or "ECONOMY"
+        outbound_query = FlightOfferQuery(
+            origin_iata=origin_iata,
+            destination_iata=destination_iata,
+            departure_date=departure_dt,
+            return_date=None,
+            adults=adults,
+            currency=currency,
+            cabin_class=cabin_class,
+        )
+        offers, primary_provider = await _search_leg_offers(outbound_query)
+
+        # 1b. Return commercial flight offers run independently (one-way type=2) after a short delay
+        return_primary: Optional[str] = None
+        if return_dt is not None and offer_adapters:
+            await asyncio.sleep(0.15)
+            return_query = FlightOfferQuery(
+                origin_iata=destination_iata,
+                destination_iata=origin_iata,
+                departure_date=return_dt,
+                return_date=None,
+                adults=adults,
+                currency=currency,
+                cabin_class=cabin_class,
+            )
+            return_offers, return_primary = await _search_leg_offers(
+                return_query,
+                preferred_pid=primary_provider,
+                record_errors=not bool(offers),
+            )
+            if primary_provider is None and return_primary is not None:
+                primary_provider = return_primary
+            if len(return_offers) < len(offers):
+                logger.info(
+                    "Return leg %s->%s (%s) returned fewer priced options (%d) than outbound %s->%s (%d); return_provider=%s warnings=%s",
+                    destination_iata,
+                    origin_iata,
+                    return_dt.isoformat(),
+                    len(return_offers),
+                    origin_iata,
+                    destination_iata,
+                    len(offers),
+                    return_primary,
+                    warnings[-3:] if warnings else [],
+                )
+
+        # 2. Schedule-only fallback in parallel independently per leg when offers are absent
+        sched_tasks = []
+        sched_targets: List[str] = []
+        if not offers and schedule_adapters:
+            sched_targets.append("outbound")
+            sched_tasks.append(
+                _search_leg_schedules_parallel(
+                    FlightScheduleQuery(
+                        origin_iata=origin_iata,
+                        destination_iata=destination_iata,
+                        departure_date=departure_dt,
                     )
-                    break
-                warnings.append(f"Schedule provider '{pid}' returned 0 schedules.")
+                )
+            )
+        if return_dt is not None and not return_offers and schedule_adapters:
+            sched_targets.append("return")
+            sched_tasks.append(
+                _search_leg_schedules_parallel(
+                    FlightScheduleQuery(
+                        origin_iata=destination_iata,
+                        destination_iata=origin_iata,
+                        departure_date=return_dt,
+                    )
+                )
+            )
+        if sched_tasks:
+            sched_results = await asyncio.gather(*sched_tasks)
+            for leg_tag, (found_scheds, sched_pid) in zip(sched_targets, sched_results):
+                if leg_tag == "outbound" and found_scheds:
+                    schedules = found_scheds
+                    if primary_provider is None:
+                        primary_provider = sched_pid
+                    warnings.append(
+                        "No priced outbound flight offers were available; returned non-priced flight schedules as fallback."
+                    )
+                elif leg_tag == "return" and found_scheds:
+                    return_schedules = found_scheds
+                    if primary_provider is None:
+                        primary_provider = sched_pid
+                    warnings.append(
+                        "No priced return flight offers were available; returned non-priced return schedules as fallback."
+                    )
 
         # Determine final search_status without fabricating results
         if not offer_adapters and not schedule_adapters:
@@ -273,7 +436,9 @@ class FlightResearchAgent(BaseAgent):
                 state_updates={"flight_research": failed_state.model_dump(mode="json")},
             )
 
-        if not offers and not schedules and provider_errors:
+        has_any_schedules = bool(schedules or return_schedules)
+        has_any_offers = bool(offers or return_offers)
+        if not has_any_offers and not has_any_schedules and provider_errors:
             failed_state = FlightResearchState(
                 search_status="failed",
                 trip_type=trip_type,
@@ -289,9 +454,9 @@ class FlightResearchAgent(BaseAgent):
                 state_updates={"flight_research": failed_state.model_dump(mode="json")},
             )
 
-        if offers:
+        if has_any_offers:
             search_status = "partial_failure" if provider_errors else "completed"
-        elif schedules:
+        elif has_any_schedules:
             search_status = "partial_failure" if provider_errors else "no_results"
         else:
             search_status = "no_results"
@@ -301,10 +466,13 @@ class FlightResearchAgent(BaseAgent):
             trip_type=trip_type,
             origin_iata=origin_iata,
             destination_iata=destination_iata,
+            return_date=return_dt.isoformat() if return_dt else None,
             searched_at=searched_at,
             primary_provider=primary_provider,
             offers=offers,
+            return_offers=return_offers,
             schedules=schedules,
+            return_schedules=return_schedules,
             providers_queried=providers_queried,
             warnings=warnings,
             provider_errors=provider_errors,

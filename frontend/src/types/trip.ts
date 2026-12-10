@@ -100,12 +100,16 @@ export interface TripOverviewSummary {
 
 export interface TransportOptionSummary {
   mode: "flight" | "train" | "bus" | "public_transit";
+  direction?: "outbound" | "return";
+  journey_date?: string | null;
   title: string;
   provider_id: string;
   data_kind: "live_provider" | "estimate" | "static_reference";
   carrier_or_operator: string | null;
   service_number?: string | null;
   route: string | null;
+  origin_name?: string | null;
+  destination_name?: string | null;
   departure_time: string | null;
   arrival_time: string | null;
   departure_timezone?: string | null;
@@ -114,6 +118,7 @@ export interface TransportOptionSummary {
   stops?: number | null;
   travel_class?: string | null;
   price: number | null;
+  fare_basis?: "total" | "per_person";
   currency: string | null;
   availability_status: string | null;
   external_url: string | null;
@@ -137,6 +142,11 @@ export interface AccommodationOptionSummary {
   distance_meters?: number | null;
   amenities?: string[];
   stars?: number | null;
+  rating?: number | null;
+  reviews?: number | null;
+  price_per_night?: number | null;
+  total_price?: number | null;
+  currency?: string | null;
   phone?: string | null;
   website: string | null;
   image_url?: string | null;

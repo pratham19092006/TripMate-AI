@@ -1,3 +1,5 @@
+import asyncio
+import os
 import re
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional
@@ -86,7 +88,11 @@ class BusResearchAgent(BaseAgent):
             raise ValueError("Traveler count must be at least 1.")
 
         market = str(state.get("bus_market") or "in").strip().lower()
-        actor_id = state.get("apify_bus_actor_id") or self._apify_actor_id
+        actor_id = (
+            state.get("apify_bus_actor_id")
+            or self._apify_actor_id
+            or os.environ.get("APIFY_BUS_ACTOR_ID")
+        )
         searched_at = datetime.now(timezone.utc)
 
         registry = self._provider_registry or get_provider_registry()
@@ -114,15 +120,19 @@ class BusResearchAgent(BaseAgent):
                 providers_queried.append(pid)
 
         def record_err(pid: str, capability: BusCapability, exc: ProviderError) -> None:
-            provider_errors.append(
-                {
-                    "provider_id": pid,
-                    "capability": capability.value,
-                    "category": exc.category.value,
-                    "retryable": exc.retryable,
-                    "message": _sanitize_message(str(exc)),
-                }
-            )
+            if not any(
+                e.get("provider_id") == pid and e.get("capability") == capability.value
+                for e in provider_errors
+            ):
+                provider_errors.append(
+                    {
+                        "provider_id": pid,
+                        "capability": capability.value,
+                        "category": exc.category.value,
+                        "retryable": exc.retryable,
+                        "message": _sanitize_message(str(exc)),
+                    }
+                )
             warnings.append(
                 f"Bus/transit provider '{pid}' failed during {capability.value} ({exc.category.value})."
             )
@@ -149,11 +159,16 @@ class BusResearchAgent(BaseAgent):
             )
 
         intercity_trips: List[IntercityBusTrip] = []
+        return_intercity_trips: List[IntercityBusTrip] = []
         transit_operators: List[BusOperatorInfo] = []
         transit_routes: List[PublicTransitRouteRecord] = []
         transit_stops: List[PublicTransitStopRecord] = []
         transit_departures: List[PublicTransitDepartureRecord] = []
         primary_provider: Optional[str] = None
+        raw_return = state.get("return_date")
+        return_travel_date = date.fromisoformat(str(raw_return)) if raw_return else None
+        if return_travel_date is not None and return_travel_date < travel_date:
+            return_travel_date = None
 
         # Note explicitly if redBus is registered/eligible in registry without commercial capability
         for adapter in adapters:
@@ -164,87 +179,116 @@ class BusResearchAgent(BaseAgent):
                     "Direct redBus SeatSeller integration is disabled (partner credentials and API documentation required)."
                 )
 
-        # 1. Commercial intercity bus search (strictly capability-gated; Apify requires actor_id)
+        # 1 & 2. Run commercial intercity bus search (outbound & return) and GTFS public transit in parallel
         intercity_adapters = [
             a for a in adapters if a.supports(BusCapability.INTERCITY_BUS_SEARCH)
         ]
-        for adapter in intercity_adapters:
-            pid = adapter.provider.provider_id
-            if pid == "apify" and not actor_id:
-                warnings.append(
-                    "Apify token is configured, but no verified bus scraper actor_id was provided; skipping Apify actor run."
-                )
-                continue
-
-            mark_queried(pid)
-            try:
-                trips = await adapter.search_intercity_buses(
-                    IntercityBusSearchQuery(
-                        origin=origin,
-                        destination=destination,
-                        travel_date=travel_date,
-                        market=market,
-                        actor_id=actor_id if pid == "apify" else None,
-                    )
-                )
-            except ProviderError as exc:
-                record_err(pid, BusCapability.INTERCITY_BUS_SEARCH, exc)
-                continue
-
-            if trips:
-                intercity_trips = trips
-                primary_provider = pid
-                break
-            warnings.append(
-                f"Intercity bus provider '{pid}' returned 0 trips for {origin}->{destination}."
-            )
-
-        # 2. Public transit GTFS lookup (strictly separate from commercial intercity ticketing)
         transit_adapters = [
             a for a in adapters if a.supports(BusCapability.PUBLIC_TRANSIT_GTFS)
         ]
         dest_lat = state.get("destination_lat")
         dest_lon = state.get("destination_lon")
 
-        for adapter in transit_adapters:
-            pid = adapter.provider.provider_id
-            mark_queried(pid)
-            try:
-                operators = await adapter.search_operators(name_query=destination, limit=10)
-                transit_operators.extend(operators)
+        def _dedupe_bus_trips(trips: List[IntercityBusTrip]) -> List[IntercityBusTrip]:
+            seen: set[tuple[Any, ...]] = set()
+            unique: List[IntercityBusTrip] = []
+            for t in trips:
+                key = (
+                    (t.operator.operator_name or "").strip().lower(),
+                    (t.schedule.origin or "").strip().lower(),
+                    (t.schedule.destination or "").strip().lower(),
+                    str(t.schedule.departure_time or ""),
+                )
+                if key in seen:
+                    continue
+                seen.add(key)
+                unique.append(t)
+            return unique
 
-                if isinstance(dest_lat, (int, float)) and isinstance(dest_lon, (int, float)):
-                    tq = PublicTransitQuery(
-                        latitude=float(dest_lat),
-                        longitude=float(dest_lon),
-                        route_type=3,
-                        limit=15,
-                    )
-                    routes = await adapter.search_public_transit_routes(tq)
-                    stops = await adapter.search_public_transit_stops(tq)
-                    transit_routes.extend(routes)
-                    transit_stops.extend(stops)
-
-                    if stops and stops[0].onestop_id:
-                        deps = await adapter.get_stop_departures(
-                            PublicTransitQuery(stop_key=stops[0].onestop_id, limit=10)
+        async def _search_intercity_leg(
+            leg_orig: str, leg_dest: str, leg_date: date
+        ) -> tuple[List[IntercityBusTrip], Optional[str]]:
+            for adapter in intercity_adapters:
+                pid = adapter.provider.provider_id
+                if pid == "apify" and not actor_id:
+                    if leg_orig == origin:
+                        warnings.append(
+                            "Apify token is configured, but no verified bus scraper actor_id was provided; skipping Apify actor run."
                         )
-                        transit_departures.extend(deps)
-                else:
-                    warnings.append(
-                        "Destination coordinates not yet populated; queried Transitland operators by city without spatial GTFS stop radius."
+                    continue
+                mark_queried(pid)
+                try:
+                    trips = await adapter.search_intercity_buses(
+                        IntercityBusSearchQuery(
+                            origin=leg_orig,
+                            destination=leg_dest,
+                            travel_date=leg_date,
+                            market=market,
+                            actor_id=actor_id if pid == "apify" else None,
+                        )
                     )
+                except ProviderError as exc:
+                    record_err(pid, BusCapability.INTERCITY_BUS_SEARCH, exc)
+                    continue
+                if trips:
+                    return _dedupe_bus_trips(trips), pid
+                warnings.append(
+                    f"Intercity bus provider '{pid}' returned 0 trips for {leg_orig}->{leg_dest}."
+                )
+            return [], None
 
-                if primary_provider is None and (
-                    operators or transit_routes or transit_stops
-                ):
-                    primary_provider = pid
-                break
-            except ProviderError as exc:
-                record_err(pid, BusCapability.PUBLIC_TRANSIT_GTFS, exc)
+        async def _search_public_transit() -> Optional[str]:
+            for adapter in transit_adapters:
+                pid = adapter.provider.provider_id
+                mark_queried(pid)
+                try:
+                    operators = await adapter.search_operators(name_query=destination, limit=10)
+                    transit_operators.extend(operators)
+
+                    if isinstance(dest_lat, (int, float)) and isinstance(dest_lon, (int, float)):
+                        tq = PublicTransitQuery(
+                            latitude=float(dest_lat),
+                            longitude=float(dest_lon),
+                            route_type=3,
+                            limit=15,
+                        )
+                        routes, stops = await asyncio.gather(
+                            adapter.search_public_transit_routes(tq),
+                            adapter.search_public_transit_stops(tq),
+                        )
+                        transit_routes.extend(routes)
+                        transit_stops.extend(stops)
+
+                        if stops and stops[0].onestop_id:
+                            deps = await adapter.get_stop_departures(
+                                PublicTransitQuery(stop_key=stops[0].onestop_id, limit=10)
+                            )
+                            transit_departures.extend(deps)
+                    else:
+                        warnings.append(
+                            "Destination coordinates not yet populated; queried Transitland operators by city without spatial GTFS stop radius."
+                        )
+
+                    if operators or transit_routes or transit_stops:
+                        return pid
+                except ProviderError as exc:
+                    record_err(pid, BusCapability.PUBLIC_TRANSIT_GTFS, exc)
+            return None
+
+        async def _noop_ret() -> tuple[List[IntercityBusTrip], Optional[str]]:
+            return [], None
+
+        (intercity_trips, out_pid), (return_intercity_trips, ret_pid), transit_pid = await asyncio.gather(
+            _search_intercity_leg(origin, destination, travel_date),
+            _search_intercity_leg(destination, origin, return_travel_date)
+            if return_travel_date is not None
+            else _noop_ret(),
+            _search_public_transit(),
+        )
+        primary_provider = out_pid or ret_pid or transit_pid
 
         has_any_data = bool(
-            intercity_trips or transit_operators or transit_routes or transit_stops
+            intercity_trips or return_intercity_trips or transit_operators or transit_routes or transit_stops
         )
 
         if not has_any_data and provider_errors:
@@ -275,9 +319,11 @@ class BusResearchAgent(BaseAgent):
             origin=origin,
             destination=destination,
             travel_date=travel_date.isoformat(),
+            return_travel_date=return_travel_date.isoformat() if return_travel_date else None,
             searched_at=searched_at,
             primary_provider=primary_provider,
             intercity_trips=intercity_trips,
+            return_intercity_trips=return_intercity_trips,
             transit_operators=transit_operators,
             transit_routes=transit_routes,
             transit_stops=transit_stops,

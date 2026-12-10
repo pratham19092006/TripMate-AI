@@ -2,7 +2,11 @@ from typing import Dict, Optional, Type
 
 import httpx
 
-from app.services.places.adapters import GeoapifyPlacesAdapter
+from app.services.places.adapters import (
+    ApifyHotelsAdapter,
+    GeoapifyPlacesAdapter,
+    SerpApiHotelsAdapter,
+)
 from app.services.places.base import BasePlacesAdapter
 from app.services.places.models import (
     AccommodationPlaceRecord,
@@ -22,6 +26,8 @@ from app.services.places.models import (
 from app.services.providers import ProviderNotFoundError, ProviderRegistry, get_provider_registry
 
 PLACES_ADAPTER_CLASSES: Dict[str, Type[BasePlacesAdapter]] = {
+    "serpapi": SerpApiHotelsAdapter,
+    "apify": ApifyHotelsAdapter,
     "geoapify": GeoapifyPlacesAdapter,
 }
 

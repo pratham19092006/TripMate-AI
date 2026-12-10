@@ -269,3 +269,37 @@ def test_bus_agent_skip_validation_and_all_fail():
     assert to_out.state_updates["bus_research"]["search_status"] == "failed"
     assert len(to_out.state_updates["bus_research"]["provider_errors"]) == 2
 
+
+def test_bus_agent_reads_apify_actor_id_from_env(monkeypatch):
+    monkeypatch.setenv("APIFY_BUS_ACTOR_ID", "env-actor~bus")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.apify.com" and "/acts/env-actor~bus/" in request.url.path:
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "tripId": "b1",
+                        "operator": "EnvBus",
+                        "origin": "Delhi",
+                        "destination": "Goa",
+                        "departureTime": "20:00",
+                        "arrivalTime": "10:00",
+                        "fare": 1400.0,
+                        "currency": "INR",
+                        "seatsAvailable": 12,
+                    }
+                ],
+            )
+        if request.url.host == "transit.land":
+            return httpx.Response(200, json={"operators": []})
+        return httpx.Response(404)
+
+    agent = BusResearchAgent(provider_registry=_bus_secrets_registry(), transport=httpx.MockTransport(handler))
+    out = asyncio.run(agent.execute(_base_state()))
+    assert out.status == AgentStatus.COMPLETED
+    br = out.state_updates["bus_research"]
+    assert br["primary_provider"] == "apify"
+    assert len(br["intercity_trips"]) == 1
+    assert len(br["return_intercity_trips"]) == 1
+

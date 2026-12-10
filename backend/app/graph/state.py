@@ -40,10 +40,13 @@ class FlightResearchState(BaseModel):
     trip_type: Optional[str] = None
     origin_iata: Optional[str] = None
     destination_iata: Optional[str] = None
+    return_date: Optional[str] = None
     searched_at: Optional[datetime] = None
     primary_provider: Optional[str] = None
     offers: List[FlightOffer] = Field(default_factory=list)
+    return_offers: List[FlightOffer] = Field(default_factory=list)
     schedules: List[FlightScheduleRecord] = Field(default_factory=list)
+    return_schedules: List[FlightScheduleRecord] = Field(default_factory=list)
     statuses: List[FlightScheduleRecord] = Field(default_factory=list)
     aircraft_tracking: List[AircraftStateRecord] = Field(default_factory=list)
     providers_queried: List[str] = Field(default_factory=list)
@@ -58,13 +61,17 @@ class TrainResearchState(BaseModel):
     origin_station: Optional[str] = None
     destination_station: Optional[str] = None
     journey_date: Optional[str] = None
+    return_journey_date: Optional[str] = None
     travel_class: str = "3A"
     quota: str = "GN"
     searched_at: Optional[datetime] = None
     primary_provider: Optional[str] = None
     schedules: List[TrainScheduleRecord] = Field(default_factory=list)
+    return_schedules: List[TrainScheduleRecord] = Field(default_factory=list)
     availability: List[TrainAvailabilityRecord] = Field(default_factory=list)
+    return_availability: List[TrainAvailabilityRecord] = Field(default_factory=list)
     fares: List[TrainFareRecord] = Field(default_factory=list)
+    return_fares: List[TrainFareRecord] = Field(default_factory=list)
     live_statuses: List[TrainLiveStatusRecord] = Field(default_factory=list)
     stations: List[StationInfoRecord] = Field(default_factory=list)
     providers_queried: List[str] = Field(default_factory=list)
@@ -79,9 +86,11 @@ class BusResearchState(BaseModel):
     origin: Optional[str] = None
     destination: Optional[str] = None
     travel_date: Optional[str] = None
+    return_travel_date: Optional[str] = None
     searched_at: Optional[datetime] = None
     primary_provider: Optional[str] = None
     intercity_trips: List[IntercityBusTrip] = Field(default_factory=list)
+    return_intercity_trips: List[IntercityBusTrip] = Field(default_factory=list)
     transit_operators: List[BusOperatorInfo] = Field(default_factory=list)
     transit_routes: List[PublicTransitRouteRecord] = Field(default_factory=list)
     transit_stops: List[PublicTransitStopRecord] = Field(default_factory=list)
@@ -340,12 +349,16 @@ class TransportOptionSummary(BaseModel):
     """Normalized summary of a researched flight, train, bus, or transit option."""
 
     mode: Literal["flight", "train", "bus", "public_transit"]
+    direction: Literal["outbound", "return"] = "outbound"
+    journey_date: Optional[str] = None
     title: str
     provider_id: str
     data_kind: Literal["live_provider", "estimate", "static_reference"]
     carrier_or_operator: Optional[str] = None
     service_number: Optional[str] = None
     route: Optional[str] = None
+    origin_name: Optional[str] = None
+    destination_name: Optional[str] = None
     departure_time: Optional[str] = None
     arrival_time: Optional[str] = None
     departure_timezone: Optional[str] = None
@@ -354,6 +367,7 @@ class TransportOptionSummary(BaseModel):
     stops: Optional[int] = Field(default=None, ge=0)
     travel_class: Optional[str] = None
     price: Optional[float] = Field(default=None, ge=0)
+    fare_basis: Literal["total", "per_person"] = "total"
     currency: Optional[str] = None
     availability_status: Optional[str] = None
     external_url: Optional[str] = None
@@ -403,6 +417,11 @@ class AccommodationOptionSummary(BaseModel):
     distance_meters: Optional[float] = None
     amenities: List[str] = Field(default_factory=list)
     stars: Optional[int] = Field(default=None, ge=1, le=5)
+    rating: Optional[float] = None
+    reviews: Optional[int] = None
+    price_per_night: Optional[float] = None
+    total_price: Optional[float] = None
+    currency: Optional[str] = None
     phone: Optional[str] = None
     website: Optional[str] = None
     image_url: Optional[str] = None

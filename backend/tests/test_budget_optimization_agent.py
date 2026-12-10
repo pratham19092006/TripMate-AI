@@ -333,3 +333,67 @@ def test_budget_llm_gateway_fallback_and_failure_isolation():
     assert out_broken.status == AgentStatus.COMPLETED
     assert out_broken.state_updates["budget_estimate"]["total_estimated"] == 12000.0
     assert "gem_b_fail" not in out_broken.model_dump_json()
+
+
+def test_budget_agent_combines_outbound_and_return_transport_fares():
+    state = _base_state(budget=60000.0, travelers=2)
+    state["flight_research"] = {
+        "search_status": "completed",
+        "primary_provider": "serpapi",
+        "offers": [
+            {"provider_id": "serpapi", "offer_id": "out_1", "total_price": 17826.0, "currency": "INR"},
+            {"provider_id": "serpapi", "offer_id": "out_2", "total_price": 21500.0, "currency": "INR"},
+        ],
+        "return_offers": [
+            {"provider_id": "serpapi", "offer_id": "ret_1", "total_price": 15700.0, "currency": "INR"},
+            {"provider_id": "serpapi", "offer_id": "ret_2", "total_price": 19200.0, "currency": "INR"},
+        ],
+    }
+
+    out = asyncio.run(BudgetOptimizationAgent().execute(state))
+    assert out.status == AgentStatus.COMPLETED
+    be = out.state_updates["budget_estimate"]
+    # Best outbound (17826) + best return (15700) = 33526
+    assert be["quoted_total"] == 33526.0
+    assert be["total_estimated"] == 33526.0
+    assert be["per_person_estimated"] == 16763.0
+    assert be["budget_delta"] == 26474.0
+    # Hotel/activity/local_travel quotes are absent -> stays honest (None / incomplete_pricing)
+    assert be["within_budget"] is None
+    assert be["budget_fit_status"] == "incomplete_pricing"
+    transport_cat = next(c for c in be["categories"] if c["category"] == "transport")
+    assert transport_cat["estimated_amount"] == 33526.0
+    assert "Outbound" in transport_cat["notes"] and "Return" in transport_cat["notes"]
+
+
+def test_budget_agent_prefers_available_train_over_cheaper_not_available_train():
+    state = _base_state(budget=25000.0, travelers=2)
+    state["train_research"] = {
+        "search_status": "completed",
+        "primary_provider": "railcore",
+        "availability": [
+            {"provider_id": "railcore", "train_number": "12001", "travel_class": "SL", "status": "NOT AVAILABLE", "availability_text": "NOT AVAILABLE"},
+            {"provider_id": "railcore", "train_number": "12432", "travel_class": "3A", "status": "AVAILABLE", "availability_text": "AVAILABLE-0018"},
+        ],
+        "fares": [
+            {"provider_id": "railcore", "train_number": "12001", "travel_class": "SL", "total_fare": 550.0, "currency": "INR"},
+            {"provider_id": "railcore", "train_number": "12432", "travel_class": "3A", "total_fare": 1800.0, "currency": "INR"},
+        ],
+        "return_availability": [
+            {"provider_id": "railcore", "train_number": "12002", "travel_class": "SL", "status": "REGRET", "availability_text": "REGRET/NO ROOM"},
+            {"provider_id": "railcore", "train_number": "12431", "travel_class": "3A", "status": "AVAILABLE", "availability_text": "AVAILABLE-0010"},
+        ],
+        "return_fares": [
+            {"provider_id": "railcore", "train_number": "12002", "travel_class": "SL", "total_fare": 500.0, "currency": "INR"},
+            {"provider_id": "railcore", "train_number": "12431", "travel_class": "3A", "total_fare": 1650.0, "currency": "INR"},
+        ],
+    }
+
+    out = asyncio.run(BudgetOptimizationAgent().execute(state))
+    assert out.status == AgentStatus.COMPLETED
+    be = out.state_updates["budget_estimate"]
+    # Must NOT stick on 550+500 unavailable minimum; picks available 1800*2 + 1650*2 = 6900
+    assert be["quoted_total"] == 6900.0
+    assert be["total_estimated"] == 6900.0
+    transport_cat = next(c for c in be["categories"] if c["category"] == "transport")
+    assert transport_cat["estimated_amount"] == 6900.0

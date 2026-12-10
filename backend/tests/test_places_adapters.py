@@ -232,3 +232,82 @@ def test_places_query_validation_and_http_error_mapping():
         asyncio.run(to.verify_connectivity())
     assert to.provider.get_health().verified_live is False
 
+
+def test_serpapi_hotels_sqlite_cache_and_geoapify_unnamed_filter(tmp_path):
+    from app.services.places.adapters.serpapi_hotels import SerpApiHotelsAdapter
+    from app.services.places.models import AccommodationSearchQuery
+
+    reg = create_default_registry(
+        env_override={"SERPAPI_API_KEY": "serp_cache_secret", "GEOAPIFY_API_KEY": "geo_filter_secret"}
+    )
+    calls = 0
+
+    def serp_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "properties": [
+                    {"name": "", "rate_per_night": {"extracted_lowest": 1000}},
+                    {
+                        "name": "Cached Palace Hotel",
+                        "gps_coordinates": {"latitude": 28.61, "longitude": 77.21},
+                        "rate_per_night": {"extracted_lowest": 4200},
+                        "total_rate": {"extracted_lowest": 8400},
+                    },
+                ]
+            },
+        )
+
+    db_file = str(tmp_path / "hotel_cache.db")
+    adapter = SerpApiHotelsAdapter(
+        provider=reg.get("serpapi"),
+        transport=httpx.MockTransport(serp_handler),
+        cache_db_path=db_file,
+    )
+    q = AccommodationSearchQuery(
+        city="Delhi",
+        check_in_date="2026-12-20",
+        check_out_date="2026-12-22",
+        adults=2,
+        currency="INR",
+    )
+    res1 = asyncio.run(adapter.search_accommodations(q))
+    res2 = asyncio.run(adapter.search_accommodations(q))
+    assert calls == 1  # Second identical query served from 6-hour SQLite cache
+    assert len(res1) == 1
+    assert res1[0].name == "Cached Palace Hotel"
+    assert res2[0].price_per_night == 4200.0
+
+    # Geoapify drops unnamed features, strips "natural"/"building", and sends conditions=named + lon,lat order
+    def geo_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params.get("conditions") == "named"
+        assert request.url.params.get("filter") == "circle:77.209,28.6139,8000"
+        return httpx.Response(
+            200,
+            json={
+                "type": "FeatureCollection",
+                "features": [
+                    {"properties": {"place_id": "510a3a3630c9595340598c06", "categories": ["natural"], "lat": 28.6, "lon": 77.2}},
+                    {"properties": {"place_id": "p2", "name": "Lodhi Gardens", "categories": ["leisure.park", "natural"], "lat": 28.59, "lon": 77.22}},
+                ],
+            },
+        )
+
+    geo = get_places_adapter("geoapify", registry=reg, transport=httpx.MockTransport(geo_handler))
+    places = asyncio.run(
+        geo.search_places(
+            PlaceSearchQuery(
+                categories=["leisure.park"],
+                latitude=28.6139,
+                longitude=77.209,
+                radius_meters=8000,
+                conditions=["named"],
+            )
+        )
+    )
+    assert len(places) == 1
+    assert places[0].name == "Lodhi Gardens"
+    assert places[0].categories == ["leisure.park"]
+

@@ -229,8 +229,10 @@ def guard_flight_research(raw: Mapping[str, Any]) -> Tuple[Dict[str, Any], Guard
             else:
                 cleaned[code_key] = norm
 
-    raw_offers = cleaned.get("offers")
-    if isinstance(raw_offers, list):
+    for offers_key in ("offers", "return_offers"):
+        raw_offers = cleaned.get(offers_key)
+        if not isinstance(raw_offers, list):
+            continue
         valid_offers: List[Dict[str, Any]] = []
         seen_offer_keys: set[Tuple[Any, ...]] = set()
         for item in raw_offers:
@@ -317,10 +319,12 @@ def guard_flight_research(raw: Mapping[str, Any]) -> Tuple[Dict[str, Any], Guard
             seen_offer_keys.add(dedup_key)
             valid_offers.append(offer_copy)
 
-        cleaned["offers"] = _cap_list(valid_offers, "flight offers", outcome)
+        cleaned[offers_key] = _cap_list(valid_offers, f"flight {offers_key}", outcome)
 
-    raw_schedules = cleaned.get("schedules")
-    if isinstance(raw_schedules, list):
+    for scheds_key in ("schedules", "return_schedules"):
+        raw_schedules = cleaned.get(scheds_key)
+        if not isinstance(raw_schedules, list):
+            continue
         valid_scheds: List[Dict[str, Any]] = []
         seen_sched_keys: set[Tuple[Any, ...]] = set()
         for item in raw_schedules:
@@ -352,7 +356,7 @@ def guard_flight_research(raw: Mapping[str, Any]) -> Tuple[Dict[str, Any], Guard
                 continue
             seen_sched_keys.add(dedup_key)
             valid_scheds.append(sched_copy)
-        cleaned["schedules"] = _cap_list(valid_scheds, "flight schedules", outcome)
+        cleaned[scheds_key] = _cap_list(valid_scheds, f"flight {scheds_key}", outcome)
 
     if outcome.rejected_count > 0:
         outcome.warnings.append(
@@ -380,10 +384,12 @@ def guard_train_research(raw: Mapping[str, Any]) -> Tuple[Dict[str, Any], Guardr
             else:
                 cleaned[skey] = snorm
 
-    if isinstance(cleaned.get("fares"), list):
+    for fares_key in ("fares", "return_fares"):
+        if not isinstance(cleaned.get(fares_key), list):
+            continue
         valid_fares: List[Dict[str, Any]] = []
         seen_fares: set[Tuple[Any, ...]] = set()
-        for fare in cleaned["fares"]:
+        for fare in cleaned[fares_key]:
             if not isinstance(fare, Mapping):
                 outcome.rejected_count += 1
                 continue
@@ -406,11 +412,13 @@ def guard_train_research(raw: Mapping[str, Any]) -> Tuple[Dict[str, Any], Guardr
                 continue
             seen_fares.add(dedup_key)
             valid_fares.append(f_copy)
-        cleaned["fares"] = _cap_list(valid_fares, "train fares", outcome)
+        cleaned[fares_key] = _cap_list(valid_fares, f"train {fares_key}", outcome)
 
-    if isinstance(cleaned.get("availability"), list):
+    for avail_key in ("availability", "return_availability"):
+        if not isinstance(cleaned.get(avail_key), list):
+            continue
         valid_avail: List[Dict[str, Any]] = []
-        for av in cleaned["availability"]:
+        for av in cleaned[avail_key]:
             if not isinstance(av, Mapping):
                 outcome.rejected_count += 1
                 continue
@@ -424,12 +432,14 @@ def guard_train_research(raw: Mapping[str, Any]) -> Tuple[Dict[str, Any], Guardr
                 outcome.rejected_count += 1
                 continue
             valid_avail.append(dict(av))
-        cleaned["availability"] = _cap_list(valid_avail, "train availability", outcome)
+        cleaned[avail_key] = _cap_list(valid_avail, f"train {avail_key}", outcome)
 
-    if isinstance(cleaned.get("schedules"), list):
+    for scheds_key in ("schedules", "return_schedules"):
+        if not isinstance(cleaned.get(scheds_key), list):
+            continue
         valid_scheds: List[Dict[str, Any]] = []
         seen_scheds: set[Tuple[Any, ...]] = set()
-        for sched in cleaned["schedules"]:
+        for sched in cleaned[scheds_key]:
             if not isinstance(sched, Mapping):
                 outcome.rejected_count += 1
                 continue
@@ -441,7 +451,7 @@ def guard_train_research(raw: Mapping[str, Any]) -> Tuple[Dict[str, Any], Guardr
                 continue
             seen_scheds.add(dedup_key)
             valid_scheds.append(s_copy)
-        cleaned["schedules"] = _cap_list(valid_scheds, "train schedules", outcome)
+        cleaned[scheds_key] = _cap_list(valid_scheds, f"train {scheds_key}", outcome)
 
     if outcome.rejected_count > 0:
         outcome.warnings.append(
@@ -460,17 +470,19 @@ def guard_bus_research(raw: Mapping[str, Any]) -> Tuple[Dict[str, Any], Guardrai
         cleaned["searched_at"] = None
         outcome.warnings.append("Bus research searched_at timestamp was malformed and cleared.")
 
-    if isinstance(cleaned.get("intercity_trips"), list):
+    for trips_key in ("intercity_trips", "return_intercity_trips"):
+        if not isinstance(cleaned.get(trips_key), list):
+            continue
         valid_trips: List[Dict[str, Any]] = []
         seen_trips: set[Tuple[Any, ...]] = set()
-        for trip in cleaned["intercity_trips"]:
+        for trip in cleaned[trips_key]:
             if not isinstance(trip, Mapping):
                 outcome.rejected_count += 1
                 continue
             if trip.get("provider_id") == "transitland":
                 outcome.rejected_count += 1
                 outcome.warnings.append(
-                    "Quarantined misclassified Transitland GTFS record from intercity_trips."
+                    f"Quarantined misclassified Transitland GTFS record from {trips_key}."
                 )
                 continue
             t_copy = dict(trip)
@@ -514,7 +526,7 @@ def guard_bus_research(raw: Mapping[str, Any]) -> Tuple[Dict[str, Any], Guardrai
                 continue
             seen_trips.add(dedup_key)
             valid_trips.append(t_copy)
-        cleaned["intercity_trips"] = _cap_list(valid_trips, "intercity bus trips", outcome)
+        cleaned[trips_key] = _cap_list(valid_trips, f"intercity bus {trips_key}", outcome)
 
     if isinstance(cleaned.get("transit_routes"), list):
         valid_routes: List[Dict[str, Any]] = []

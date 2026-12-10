@@ -1,4 +1,5 @@
-from typing import Any, Dict, List
+import logging
+from typing import Any, Dict, List, Optional
 
 from app.services.flights.base import BaseFlightAdapter
 from app.services.flights.models import (
@@ -13,6 +14,16 @@ from app.services.providers.exceptions import (
     ProviderError,
     ProviderErrorCategory,
 )
+
+logger = logging.getLogger(__name__)
+
+_TRAVEL_CLASS_MAP: Dict[str, int] = {
+    "economy": 1,
+    "premium_economy": 2,
+    "premium economy": 2,
+    "business": 3,
+    "first": 4,
+}
 
 
 class SerpApiFlightAdapter(BaseFlightAdapter):
@@ -67,9 +78,12 @@ class SerpApiFlightAdapter(BaseFlightAdapter):
         )
 
     async def search_offers(self, query: FlightOfferQuery) -> List[FlightOffer]:
-        """Search commercial flight offers via Google Flights engine."""
+        """Search commercial one-way flight offers via Google Flights engine (type=2)."""
         self._require_capability(FlightCapability.COMMERCIAL_OFFERS)
         api_key = self._get_required_secret("SERPAPI_API_KEY")
+
+        cabin_norm = (query.cabin_class or "economy").strip().lower()
+        travel_class = _TRAVEL_CLASS_MAP.get(cabin_norm, 1)
 
         params: Dict[str, Any] = {
             "engine": "google_flights",
@@ -77,22 +91,35 @@ class SerpApiFlightAdapter(BaseFlightAdapter):
             "departure_id": query.origin_iata,
             "arrival_id": query.destination_iata,
             "outbound_date": query.departure_date.isoformat(),
-            "type": 1 if query.return_date else 2,
+            "type": 2,
             "adults": query.adults,
+            "travel_class": travel_class,
             "currency": query.currency,
+            "gl": "in",
             "hl": "en",
         }
-        if query.return_date:
-            params["return_date"] = query.return_date.isoformat()
         if query.max_stops is not None:
             # SerpApi Google Flights: 0=any, 1=nonstop, 2=<=1 stop, 3=<=2 stops
             params["stops"] = min(query.max_stops + 1, 3)
 
-        payload, _, _ = await self._request_json(
-            "GET",
-            f"{self.base_url}/search.json",
-            params=params,
-        )
+        safe_params = {k: v for k, v in params.items() if k != "api_key"}
+
+        try:
+            payload, _, _ = await self._request_json(
+                "GET",
+                f"{self.base_url}/search.json",
+                params=params,
+            )
+        except ProviderError as exc:
+            logger.warning(
+                "SerpApi google_flights leg=%s->%s params=%s http_status=%s error=%s",
+                query.origin_iata,
+                query.destination_iata,
+                safe_params,
+                getattr(exc, "status_code", None),
+                exc.category.value,
+            )
+            raise
 
         if not isinstance(payload, dict):
             err = ProviderError(
@@ -113,16 +140,43 @@ class SerpApiFlightAdapter(BaseFlightAdapter):
             raise err
 
         self.provider.record_verified_success()
+        best_list = list(payload.get("best_flights") or [])
+        other_list = list(payload.get("other_flights") or [])
+
+        # Handle pagination / next_page_token if SerpApi returns one
+        pagination = payload.get("serpapi_pagination")
+        next_token: Optional[str] = None
+        if isinstance(pagination, dict):
+            next_token = pagination.get("next_page_token")
+        if isinstance(next_token, str) and next_token.strip():
+            try:
+                page2_payload, _, _ = await self._request_json(
+                    "GET",
+                    f"{self.base_url}/search.json",
+                    params={**params, "next_page_token": next_token.strip()},
+                )
+                if isinstance(page2_payload, dict) and not page2_payload.get("error"):
+                    best_list.extend(page2_payload.get("best_flights") or [])
+                    other_list.extend(page2_payload.get("other_flights") or [])
+            except ProviderError:
+                pass
+
         offers: List[FlightOffer] = []
-        raw_groups = [
-            *(payload.get("best_flights") or []),
-            *(payload.get("other_flights") or []),
-        ]
+        raw_groups = [*best_list, *other_list]
 
         for idx, item in enumerate(raw_groups):
-            price = item.get("price")
-            if price is None:
+            if not isinstance(item, dict):
                 continue
+            price = item.get("price")
+            if price is None or isinstance(price, bool):
+                continue
+            try:
+                numeric_price = float(price)
+            except (TypeError, ValueError):
+                continue
+            if numeric_price <= 0:
+                continue
+
             raw_legs = item.get("flights") or []
             segments = [
                 FlightSegment(
@@ -140,17 +194,29 @@ class SerpApiFlightAdapter(BaseFlightAdapter):
                     aircraft=leg.get("airplane"),
                 )
                 for leg in raw_legs
+                if isinstance(leg, dict)
             ]
             offers.append(
                 FlightOffer(
                     provider_id=self.provider.provider_id,
                     offer_id=item.get("booking_token") or f"serpapi_{idx}",
-                    total_price=float(price),
+                    total_price=numeric_price,
                     currency=query.currency,
                     total_duration_minutes=item.get("total_duration"),
                     stops=max(len(segments) - 1, 0),
                     segments=segments,
                 )
             )
+
+        offers.sort(key=lambda o: o.total_price if o.total_price is not None else float("inf"))
+        logger.info(
+            "SerpApi google_flights leg=%s->%s params=%s http_status=200 best_flights=%d other_flights=%d priced_options=%d",
+            query.origin_iata,
+            query.destination_iata,
+            safe_params,
+            len(best_list),
+            len(other_list),
+            len(offers),
+        )
         return offers
 

@@ -48,7 +48,6 @@ import {
 import { Badge, type BadgeVariant } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
-import { DestinationVisual } from "./ui/DestinationVisual";
 
 interface DeleteConfirmationTarget {
   trip: SavedTripSummary;
@@ -687,21 +686,15 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
                       className="tm-visual-card"
                       data-testid={`saved-trip-card-${trip.request_id}`}
                     >
-                      <DestinationVisual
-                        destination={trip.destination}
-                        subtitle={`${trip.source} → ${trip.destination}`}
-                        badgeText={labels.timeLabel}
-                        height={118}
-                      />
                       <div className="tm-visual-card__body">
                         <div className="tm-item-card__top">
-                          <strong className="tm-item-card__title">
-                            <MapPin
-                              size={14}
-                              color="#5B46F6"
-                              style={{ verticalAlign: "text-bottom", marginRight: 4 }}
-                            />
-                            {trip.source} → {trip.destination}
+                          <strong className="tm-place-title-rich">
+                            <span className="tm-place-pin" aria-hidden="true">
+                              <MapPin size={14} />
+                            </span>
+                            <span>{trip.source}</span>
+                            <ArrowRight size={14} color="#5B46F6" />
+                            <span className="tm-route-headline__dest">{trip.destination}</span>
                           </strong>
                           <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
                         </div>

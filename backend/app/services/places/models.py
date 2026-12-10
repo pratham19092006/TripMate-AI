@@ -43,15 +43,27 @@ class PlaceSearchQuery(BaseModel):
 
 
 class AccommodationSearchQuery(BaseModel):
-    """Query for discovering hotels and lodging properties (no live rates/availability)."""
+    """Query for discovering hotels and lodging properties (with optional live check-in/out)."""
 
+    city: Optional[str] = None
+    check_in_date: Optional[str] = None
+    check_out_date: Optional[str] = None
+    adults: int = Field(default=2, ge=1, le=20)
+    currency: str = Field(default="INR", min_length=3, max_length=3)
     latitude: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
     longitude: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
-    radius_meters: int = Field(default=5000, ge=100, le=50000)
+    radius_meters: int = Field(default=8000, ge=100, le=50000)
     place_id_filter: Optional[str] = None
-    categories: List[str] = Field(default_factory=lambda: ["accommodation.hotel"])
+    categories: List[str] = Field(
+        default_factory=lambda: [
+            "accommodation.hotel",
+            "accommodation.guest_house",
+            "accommodation.hostel",
+            "accommodation.apartment",
+        ]
+    )
     name_filter: Optional[str] = None
-    conditions: List[str] = Field(default_factory=list)
+    conditions: List[str] = Field(default_factory=lambda: ["named"])
     limit: int = Field(default=20, ge=1, le=100)
     offset: int = Field(default=0, ge=0)
 
@@ -61,13 +73,18 @@ class AttractionSearchQuery(BaseModel):
 
     latitude: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
     longitude: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
-    radius_meters: int = Field(default=5000, ge=100, le=50000)
+    radius_meters: int = Field(default=8000, ge=100, le=50000)
     place_id_filter: Optional[str] = None
     categories: List[str] = Field(
-        default_factory=lambda: ["tourism.attraction", "tourism.sights"]
+        default_factory=lambda: [
+            "tourism.attraction",
+            "tourism.sights",
+            "entertainment.museum",
+            "leisure.park",
+        ]
     )
     name_filter: Optional[str] = None
-    conditions: List[str] = Field(default_factory=list)
+    conditions: List[str] = Field(default_factory=lambda: ["named"])
     limit: int = Field(default=20, ge=1, le=100)
     offset: int = Field(default=0, ge=0)
 
@@ -138,8 +155,15 @@ class PlaceRecord(BaseModel):
 
 
 class AccommodationPlaceRecord(PlaceRecord):
-    """Accommodation property discovery record (explicitly non-bookable / unpriced)."""
+    """Accommodation property record supporting both live pricing and discovery-only sources."""
 
+    price_per_night: Optional[float] = None
+    total_price: Optional[float] = None
+    currency: Optional[str] = None
+    rating: Optional[float] = None
+    reviews: Optional[int] = None
+    amenities: List[str] = Field(default_factory=list)
+    link: Optional[str] = None
     supports_live_pricing: bool = False
     supports_live_availability: bool = False
     is_bookable: bool = False

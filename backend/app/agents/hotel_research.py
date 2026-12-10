@@ -1,4 +1,5 @@
 from datetime import date, datetime, timezone
+import math
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 import httpx
@@ -15,6 +16,7 @@ from app.services.places.base import BasePlacesAdapter
 from app.services.places.models import (
     AccommodationPlaceRecord,
     AccommodationSearchQuery,
+    PlaceAddress,
     PlaceCoordinates,
     PlaceDetailsQuery,
     PlacesCapability,
@@ -66,8 +68,10 @@ class HotelResearchAgent(BaseAgent):
         if int(state["travelers"]) < 1:
             raise ValueError("Traveler count must be at least 1.")
 
-        radius_meters = int(state.get("hotel_search_radius_meters") or 5000)
-        limit = int(state.get("hotel_search_limit") or 10)
+        radius_meters = min(max(int(state.get("hotel_search_radius_meters") or 8000), 5000), 10000)
+        limit = int(state.get("hotel_search_limit") or 15)
+        currency = str(state.get("currency") or "INR").strip().upper()
+        adults = int(state["travelers"])
         searched_at = datetime.now(timezone.utc)
 
         registry = self._provider_registry or get_provider_registry()
@@ -118,49 +122,62 @@ class HotelResearchAgent(BaseAgent):
             if pid not in providers_queried:
                 providers_queried.append(pid)
 
-            try:
-                current_coords, current_place_filter, geo_attr = await resolve_destination_location(
-                    state, adapter, destination_name
-                )
-            except ProviderError as exc:
-                provider_errors.append(
-                    {
-                        "provider_id": pid,
-                        "capability": "geocode_location",
-                        "category": exc.category.value,
-                        "retryable": exc.retryable,
-                        "message": sanitize_secret_message(str(exc)),
-                    }
-                )
-                warnings.append(
-                    f"Destination geocoding failed on '{pid}' ({exc.category.value})."
-                )
-                continue
+            is_city_dated_provider = pid in ("serpapi", "apify") or adapter.supports(
+                PlacesCapability.LIVE_HOTEL_PRICING
+            )
+            current_coords = None
+            current_place_filter = None
 
-            if current_coords is None and not current_place_filter:
-                warnings.append(
-                    f"Could not geocode destination '{destination_name}' via '{pid}'."
-                )
-                continue
+            if not is_city_dated_provider:
+                try:
+                    current_coords, current_place_filter, geo_attr = await resolve_destination_location(
+                        state, adapter, destination_name
+                    )
+                except ProviderError as exc:
+                    provider_errors.append(
+                        {
+                            "provider_id": pid,
+                            "capability": "geocode_location",
+                            "category": exc.category.value,
+                            "retryable": exc.retryable,
+                            "message": sanitize_secret_message(str(exc)),
+                        }
+                    )
+                    warnings.append(
+                        f"Destination geocoding failed on '{pid}' ({exc.category.value})."
+                    )
+                    continue
 
-            if current_coords is not None:
-                search_coords = current_coords
-            if geo_attr and not attribution:
-                attribution = geo_attr
+                if current_coords is None and not current_place_filter:
+                    warnings.append(
+                        f"Could not geocode destination '{destination_name}' via '{pid}'."
+                    )
+                    continue
+
+                if current_coords is not None:
+                    search_coords = current_coords
+                if geo_attr and not attribution:
+                    attribution = geo_attr
 
             try:
                 results = await adapter.search_accommodations(
                     AccommodationSearchQuery(
+                        city=destination_name,
+                        check_in_date=departure_dt.isoformat(),
+                        check_out_date=return_dt.isoformat(),
+                        adults=adults,
+                        currency=currency,
                         latitude=current_coords.latitude if current_coords else None,
                         longitude=current_coords.longitude if current_coords else None,
                         place_id_filter=current_place_filter if not current_coords else None,
                         radius_meters=radius_meters,
                         categories=[
                             "accommodation.hotel",
-                            "accommodation.resort",
                             "accommodation.guest_house",
                             "accommodation.hostel",
+                            "accommodation.apartment",
                         ],
+                        conditions=["named"],
                         limit=limit,
                     )
                 )
@@ -175,29 +192,37 @@ class HotelResearchAgent(BaseAgent):
                     }
                 )
                 warnings.append(
-                    f"Accommodation discovery failed on '{pid}' ({exc.category.value})."
+                    f"Accommodation search failed on '{pid}' ({exc.category.value}): {sanitize_secret_message(str(exc))}"
                 )
                 continue
 
             primary_provider = pid
-            accommodations = results
+            accommodations = [h for h in results if h.name and h.name.strip()]
 
-            # Broaden search radius/category once if strict initial circle search found 0 properties
-            if not accommodations:
-                broad_radius = min(max(radius_meters * 2, 10000), 15000)
+            # Broaden search radius once for spatial discovery providers if 0 properties found
+            if not accommodations and not is_city_dated_provider:
+                broad_radius = 10000
                 try:
                     broad_results = await adapter.search_accommodations(
                         AccommodationSearchQuery(
+                            city=destination_name,
                             latitude=current_coords.latitude if current_coords else None,
                             longitude=current_coords.longitude if current_coords else None,
                             place_id_filter=current_place_filter if not current_coords else None,
                             radius_meters=broad_radius,
-                            categories=["accommodation"],
+                            categories=[
+                                "accommodation.hotel",
+                                "accommodation.guest_house",
+                                "accommodation.hostel",
+                                "accommodation.apartment",
+                            ],
+                            conditions=["named"],
                             limit=limit,
                         )
                     )
-                    if broad_results:
-                        accommodations = broad_results
+                    broad_named = [h for h in broad_results if h.name and h.name.strip()]
+                    if broad_named:
+                        accommodations = broad_named
                         warnings.append(
                             f"Expanded accommodation search radius to {round(broad_radius / 1000)} km around '{destination_name}'."
                         )
@@ -238,6 +263,61 @@ class HotelResearchAgent(BaseAgent):
                         )
 
             if accommodations:
+                # Reverse-geocode missing addresses via Geoapify and compute distance from center
+                geo_adapter = next(
+                    (a for a in adapters if hasattr(a, "reverse_geocode")),
+                    None,
+                )
+                if search_coords is None and geo_adapter is not None:
+                    try:
+                        search_coords, _, geo_attr = await resolve_destination_location(
+                            state, geo_adapter, destination_name
+                        )
+                        if geo_attr and not attribution:
+                            attribution = geo_attr
+                    except ProviderError:
+                        pass
+
+                enriched_accoms: List[AccommodationPlaceRecord] = []
+                reverse_count = 0
+                for hotel in accommodations:
+                    updates: Dict[str, Any] = {}
+                    if (
+                        (not hotel.address or not hotel.address.formatted)
+                        and hotel.coordinates is not None
+                        and geo_adapter is not None
+                        and reverse_count < 5
+                    ):
+                        reverse_count += 1
+                        try:
+                            rev = await geo_adapter.reverse_geocode(  # type: ignore[attr-defined]
+                                hotel.coordinates.latitude, hotel.coordinates.longitude
+                            )
+                            if rev and rev.formatted:
+                                updates["address"] = PlaceAddress(formatted=rev.formatted)
+                        except ProviderError:
+                            pass
+                    if (
+                        hotel.distance_meters is None
+                        and search_coords is not None
+                        and hotel.coordinates is not None
+                    ):
+                        lat1, lon1 = math.radians(search_coords.latitude), math.radians(search_coords.longitude)
+                        lat2, lon2 = math.radians(hotel.coordinates.latitude), math.radians(hotel.coordinates.longitude)
+                        dlat, dlon = lat2 - lat1, lon2 - lon1
+                        a = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+                        updates["distance_meters"] = round(6371000.0 * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a)), 1)
+                    enriched_accoms.append(hotel.model_copy(update=updates) if updates else hotel)
+
+                accommodations = sorted(
+                    enriched_accoms,
+                    key=lambda h: (
+                        0 if (h.price_per_night is not None or h.total_price is not None) else 1,
+                        h.price_per_night
+                        if h.price_per_night is not None
+                        else (h.total_price if h.total_price is not None else float("inf")),
+                    ),
+                )
                 for item in accommodations:
                     if item.attribution:
                         attribution = item.attribution
@@ -263,9 +343,12 @@ class HotelResearchAgent(BaseAgent):
                 state_updates={"hotel_research": failed_state.model_dump(mode="json")},
             )
 
-        warnings.append(
-            "Accommodation discovery only: Geoapify does not provide live room availability, nightly prices, or booking inventory."
-        )
+        has_live_pricing = any(a.supports_live_pricing for a in accommodations)
+        has_live_avail = any(a.supports_live_availability for a in accommodations)
+        if accommodations and not has_live_pricing:
+            warnings.append(
+                f"Accommodation discovery via '{primary_provider or 'geoapify'}' does not include live room rates or booking inventory."
+            )
 
         if not accommodations:
             search_status = "no_results"
@@ -281,8 +364,8 @@ class HotelResearchAgent(BaseAgent):
             searched_at=searched_at,
             primary_provider=primary_provider,
             attribution=attribution,
-            supports_live_pricing=False,
-            supports_live_availability=False,
+            supports_live_pricing=has_live_pricing,
+            supports_live_availability=has_live_avail,
             accommodations=accommodations,
             providers_queried=providers_queried,
             warnings=warnings,

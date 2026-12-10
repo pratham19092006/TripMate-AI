@@ -65,22 +65,24 @@ def test_train_research_full_enrichment_with_station_info_and_snapshot_mocked():
 
         if host == "ir.railcore.tech":
             if path == "/v1/routes/trains":
-                # Airport-suffixed city inputs "Delhi (DEL)" & "Goa (GOI)" map to NDLS -> MAO
-                assert request.url.params["from"] == "NDLS"
-                assert request.url.params["to"] == "MAO"
+                # Airport-suffixed city inputs "Delhi (DEL)" & "Goa (GOI)" map to NDLS <-> MAO
+                from_st = request.url.params["from"]
+                to_st = request.url.params["to"]
+                assert (from_st, to_st) in (("NDLS", "MAO"), ("MAO", "NDLS"))
+                train_num = "12432" if from_st == "NDLS" else "12431"
                 return httpx.Response(
                     200,
                     json={
                         "success": True,
                         "data": {
-                            "from_station_code": "NDLS",
-                            "to_station_code": "MAO",
+                            "from_station_code": from_st,
+                            "to_station_code": to_st,
                             "trains": [
                                 {
-                                    "train_number": "12432",
+                                    "train_number": train_num,
                                     "train_name": "Trivandrum Rajdhani",
-                                    "departure_time": "06:16",
-                                    "arrival_time": "09:20",
+                                    "departure_time": "06:16" if from_st == "NDLS" else "10:15",
+                                    "arrival_time": "09:20" if from_st == "NDLS" else "13:05",
                                     "duration": "27h 04m",
                                     "classes": ["1A", "2A", "3A"],
                                 }
@@ -310,4 +312,95 @@ def test_train_agent_skip_validation_errors_and_all_fail():
     assert to_out.status == AgentStatus.FAILED
     assert to_out.state_updates["train_research"]["search_status"] == "failed"
     assert len(to_out.state_updates["train_research"]["provider_errors"]) == 2
+
+
+def test_train_research_skips_unavailable_cheaper_trains_to_find_available_train_and_class():
+    reg = _both_train_secrets_registry()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        path = request.url.path
+        if host == "ir.railcore.tech":
+            if path == "/v1/routes/trains":
+                from_st = request.url.params["from"]
+                to_st = request.url.params["to"]
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "data": {
+                            "from_station_code": from_st,
+                            "to_station_code": to_st,
+                            "trains": [
+                                {"train_number": "12001", "train_name": "Full Express", "classes": ["3A"]},
+                                {"train_number": "12002", "train_name": "Waitlist Express", "classes": ["3A"]},
+                                {"train_number": "12951", "train_name": "Available Rajdhani", "classes": ["3A", "2A"]},
+                            ],
+                        },
+                    },
+                )
+            if path.endswith("/schedule"):
+                tnum = path.split("/")[3]
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "data": {
+                            "train_number": tnum,
+                            "stops": [
+                                {"station_code": "NDLS", "departure_time": "06:00"},
+                                {"station_code": "MAO", "arrival_time": "18:00"},
+                            ],
+                        },
+                    },
+                )
+            if path == "/v1/availability/seats":
+                tnum = request.url.params.get("train")
+                cls = request.url.params.get("class")
+                if tnum == "12001":
+                    status_payload = {"class": cls, "status": "NOT AVAILABLE", "availability_text": "NOT AVAILABLE"}
+                elif tnum == "12002":
+                    status_payload = {"class": cls, "status": "WL 42", "availability_text": "WL 42"}
+                elif tnum == "12951" and cls == "3A":
+                    status_payload = {"class": "3A", "status": "NOT AVAILABLE", "availability_text": "NOT AVAILABLE"}
+                else:
+                    status_payload = {"class": "2A", "status": "AVAILABLE", "availability_text": "AVAILABLE-0024", "available_count": 24}
+                return httpx.Response(
+                    200,
+                    json={"success": True, "data": {"train_number": tnum, "classes": [status_payload]}},
+                )
+            if path == "/v1/fares/estimate":
+                tnum = request.url.params.get("train")
+                cls = request.url.params.get("class") or "3A"
+                fare_amt = 650 if tnum == "12001" else (1100 if tnum == "12002" else 2450)
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "data": {
+                            "train_number": tnum,
+                            "fare_breakdown": [{"class": cls, "total_fare": fare_amt}],
+                        },
+                    },
+                )
+            if path.endswith("/live"):
+                tnum = path.split("/")[3]
+                return httpx.Response(200, json={"success": True, "data": {"train_number": tnum, "status_note": "On time"}})
+        if host == "api.railradar.in" and path.startswith("/v1/stations/"):
+            return httpx.Response(200, json={"success": True, "data": {"stationCode": "NDLS", "trains": []}})
+        return httpx.Response(404)
+
+    agent = TrainResearchAgent(provider_registry=reg, transport=httpx.MockTransport(handler))
+    out = asyncio.run(agent.execute(_base_state()))
+    assert out.status == AgentStatus.COMPLETED
+    tr = out.state_updates["train_research"]
+    assert any(
+        a["train_number"] == "12951" and a["travel_class"] == "2A" and "AVAILABLE" in (a["availability_text"] or "")
+        for a in tr["availability"]
+    )
+    assert any(f["train_number"] == "12951" and f["travel_class"] == "2A" and f["total_fare"] == 2450.0 for f in tr["fares"])
+    assert any(
+        a["train_number"] == "12951" and "AVAILABLE" in (a["availability_text"] or "")
+        for a in tr["return_availability"]
+    )
 

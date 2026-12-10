@@ -15,6 +15,7 @@ from app.graph.state import (
     OptimizationRecommendation,
 )
 from app.services.providers import ProviderCategory
+from app.services.transport_ranking import transport_option_rank_key
 
 if TYPE_CHECKING:
     from app.services.llm.gateway import LLMGateway
@@ -243,91 +244,147 @@ class BudgetOptimizationAgent(BaseAgent):
             unconverted_totals[curr] = round(unconverted_totals.get(curr, 0.0) + amt, 2)
 
         # ------------------------------------------------------------------
-        # 1. Transport cost collection across flights, trains, and buses
+        # 1. Transport cost collection across outbound and return legs
         # ------------------------------------------------------------------
-        # Each comparable option: (mode_label, provider_id, converted_total, orig_amount, orig_currency, detail_note)
-        convertible_transport_options: List[Tuple[str, str, float, float, str, str]] = []
-        unconverted_transport_options: List[Tuple[str, str, float, str]] = []
+        def _collect_leg_options(
+            leg: Literal["outbound", "return"],
+        ) -> Tuple[
+            List[Tuple[str, str, float, float, str, str, Tuple[int, float, int]]],
+            List[Tuple[str, str, float, str]],
+        ]:
+            nonlocal has_partial_upstream_failure
+            conv: List[Tuple[str, str, float, float, str, str, Tuple[int, float, int]]] = []
+            unconv: List[Tuple[str, str, float, str]] = []
+            offers_key = "offers" if leg == "outbound" else "return_offers"
+            fares_key = "fares" if leg == "outbound" else "return_fares"
+            avail_key = "availability" if leg == "outbound" else "return_availability"
+            buses_key = "intercity_trips" if leg == "outbound" else "return_intercity_trips"
+            leg_label = "Outbound" if leg == "outbound" else "Return"
 
-        flight_raw = state.get("flight_research")
-        if isinstance(flight_raw, Mapping):
-            if flight_raw.get("search_status") in ("partial_failure", "failed"):
-                has_partial_upstream_failure = True
-            for offer in flight_raw.get("offers") or []:
-                if not isinstance(offer, Mapping) or offer.get("total_price") is None:
-                    continue
-                amt = _validate_non_negative_amount(offer["total_price"], "flight.total_price")
-                curr = _normalize_currency(offer.get("currency", user_currency), "flight.currency")
-                pid = str(offer.get("provider_id") or flight_raw.get("primary_provider") or "flight")
-                converted = self._convert_amount(
-                    amt, curr, user_currency, rates_map, conversions_applied, seen_conversions
-                )
-                if converted is not None:
-                    convertible_transport_options.append(
-                        ("flight", pid, converted, amt, curr, "Quoted flight offer total")
+            flight_raw = state.get("flight_research")
+            if isinstance(flight_raw, Mapping):
+                if leg == "outbound" and flight_raw.get("search_status") in ("partial_failure", "failed"):
+                    has_partial_upstream_failure = True
+                for offer in flight_raw.get(offers_key) or []:
+                    if not isinstance(offer, Mapping) or offer.get("total_price") is None:
+                        continue
+                    amt = _validate_non_negative_amount(offer["total_price"], "flight.total_price")
+                    if amt <= 0:
+                        continue
+                    curr = _normalize_currency(offer.get("currency", user_currency), "flight.currency")
+                    pid = str(offer.get("provider_id") or flight_raw.get("primary_provider") or "flight")
+                    avail_str = (
+                        f"{offer['seats_remaining']} seat(s) left"
+                        if isinstance(offer.get("seats_remaining"), int)
+                        else None
                     )
-                else:
-                    unconverted_transport_options.append(("flight", pid, amt, curr))
-
-        train_raw = state.get("train_research")
-        if isinstance(train_raw, Mapping):
-            if train_raw.get("search_status") in ("partial_failure", "failed"):
-                has_partial_upstream_failure = True
-            for fare in train_raw.get("fares") or []:
-                if not isinstance(fare, Mapping) or fare.get("total_fare") is None:
-                    continue
-                per_pax = _validate_non_negative_amount(fare["total_fare"], "train.total_fare")
-                total_train = round(per_pax * travelers, 2)
-                curr = _normalize_currency(fare.get("currency", "INR"), "train.currency")
-                pid = str(fare.get("provider_id") or train_raw.get("primary_provider") or "train")
-                tclass = fare.get("travel_class") or "rail"
-                converted = self._convert_amount(
-                    total_train, curr, user_currency, rates_map, conversions_applied, seen_conversions
-                )
-                if converted is not None:
-                    convertible_transport_options.append(
-                        (
-                            "train",
-                            pid,
-                            converted,
-                            total_train,
-                            curr,
-                            f"Train class {tclass} ({per_pax} x {travelers} traveler(s))",
+                    converted = self._convert_amount(
+                        amt, curr, user_currency, rates_map, conversions_applied, seen_conversions
+                    )
+                    if converted is not None:
+                        rank_key = transport_option_rank_key("flight", converted, avail_str, len(conv))
+                        conv.append(
+                            ("flight", pid, converted, amt, curr, f"{leg_label} quoted flight offer total", rank_key)
                         )
-                    )
-                else:
-                    unconverted_transport_options.append(("train", pid, total_train, curr))
+                    else:
+                        unconv.append(("flight", pid, amt, curr))
 
-        bus_raw = state.get("bus_research")
-        if isinstance(bus_raw, Mapping):
-            if bus_raw.get("search_status") in ("partial_failure", "failed"):
-                has_partial_upstream_failure = True
-            for trip in bus_raw.get("intercity_trips") or []:
-                if not isinstance(trip, Mapping):
-                    continue
-                fare_obj = trip.get("fare")
-                if not isinstance(fare_obj, Mapping) or fare_obj.get("fare_amount") is None:
-                    continue
-                per_seat = _validate_non_negative_amount(fare_obj["fare_amount"], "bus.fare_amount")
-                total_bus = round(per_seat * travelers, 2)
-                curr = _normalize_currency(fare_obj.get("currency", "INR"), "bus.currency")
-                pid = str(fare_obj.get("provider_id") or trip.get("provider_id") or "bus")
-                converted = self._convert_amount(
-                    total_bus, curr, user_currency, rates_map, conversions_applied, seen_conversions
-                )
-                if converted is not None:
-                    convertible_transport_options.append(
-                        (
-                            "bus",
-                            pid,
-                            converted,
-                            total_bus,
-                            curr,
-                            f"Bus fare ({per_seat} x {travelers} traveler(s))",
-                        )
+            train_raw = state.get("train_research")
+            if isinstance(train_raw, Mapping):
+                if leg == "outbound" and train_raw.get("search_status") in ("partial_failure", "failed"):
+                    has_partial_upstream_failure = True
+                train_avail_exact: Dict[Tuple[str, str], str] = {}
+                train_avail_any: Dict[str, str] = {}
+                for av in train_raw.get(avail_key) or []:
+                    if not isinstance(av, Mapping) or not av.get("train_number"):
+                        continue
+                    tnum_av = str(av["train_number"]).strip()
+                    tcls_av = str(av.get("travel_class") or "").strip().upper()
+                    av_text = str(av.get("availability_text") or av.get("status") or "").strip()
+                    if not av_text:
+                        continue
+                    if tcls_av and (tnum_av, tcls_av) not in train_avail_exact:
+                        train_avail_exact[(tnum_av, tcls_av)] = av_text
+                    if tnum_av not in train_avail_any:
+                        train_avail_any[tnum_av] = av_text
+
+                for fare in train_raw.get(fares_key) or []:
+                    if not isinstance(fare, Mapping) or fare.get("total_fare") is None:
+                        continue
+                    per_pax = _validate_non_negative_amount(fare["total_fare"], "train.total_fare")
+                    if per_pax <= 0:
+                        continue
+                    total_train = round(per_pax * travelers, 2)
+                    curr = _normalize_currency(fare.get("currency", "INR"), "train.currency")
+                    pid = str(fare.get("provider_id") or train_raw.get("primary_provider") or "train")
+                    tclass = str(fare.get("travel_class") or "").strip().upper()
+                    tnum_f = str(fare.get("train_number") or "").strip()
+                    avail_str = train_avail_exact.get((tnum_f, tclass)) or train_avail_any.get(tnum_f)
+                    converted = self._convert_amount(
+                        total_train, curr, user_currency, rates_map, conversions_applied, seen_conversions
                     )
-                else:
-                    unconverted_transport_options.append(("bus", pid, total_bus, curr))
+                    if converted is not None:
+                        rank_key = transport_option_rank_key("train", converted, avail_str, len(conv))
+                        conv.append(
+                            (
+                                "train",
+                                pid,
+                                converted,
+                                total_train,
+                                curr,
+                                f"{leg_label} train class {tclass or 'rail'} ({per_pax} x {travelers} traveler(s))",
+                                rank_key,
+                            )
+                        )
+                    else:
+                        unconv.append(("train", pid, total_train, curr))
+
+            bus_raw = state.get("bus_research")
+            if isinstance(bus_raw, Mapping):
+                if leg == "outbound" and bus_raw.get("search_status") in ("partial_failure", "failed"):
+                    has_partial_upstream_failure = True
+                for trip in bus_raw.get(buses_key) or []:
+                    if not isinstance(trip, Mapping):
+                        continue
+                    fare_obj = trip.get("fare")
+                    if not isinstance(fare_obj, Mapping) or fare_obj.get("fare_amount") is None:
+                        continue
+                    per_seat = _validate_non_negative_amount(fare_obj["fare_amount"], "bus.fare_amount")
+                    if per_seat <= 0:
+                        continue
+                    total_bus = round(per_seat * travelers, 2)
+                    curr = _normalize_currency(fare_obj.get("currency", "INR"), "bus.currency")
+                    pid = str(fare_obj.get("provider_id") or trip.get("provider_id") or "bus")
+                    avail_obj = trip.get("availability") if isinstance(trip.get("availability"), Mapping) else {}
+                    bus_avail = (
+                        f"{avail_obj['seats_available']} seat(s)"
+                        if isinstance(avail_obj.get("seats_available"), int)
+                        else (str(avail_obj.get("availability_status")) if avail_obj.get("availability_status") else None)
+                    )
+                    converted = self._convert_amount(
+                        total_bus, curr, user_currency, rates_map, conversions_applied, seen_conversions
+                    )
+                    if converted is not None:
+                        rank_key = transport_option_rank_key("bus", converted, bus_avail, len(conv))
+                        conv.append(
+                            (
+                                "bus",
+                                pid,
+                                converted,
+                                total_bus,
+                                curr,
+                                f"{leg_label} bus fare ({per_seat} x {travelers} traveler(s))",
+                                rank_key,
+                            )
+                        )
+                    else:
+                        unconv.append(("bus", pid, total_bus, curr))
+            return conv, unconv
+
+        outbound_convertible, outbound_unconverted = _collect_leg_options("outbound")
+        return_convertible, return_unconverted = _collect_leg_options("return")
+        convertible_transport_options = [*outbound_convertible, *return_convertible]
+        unconverted_transport_options = [*outbound_unconverted, *return_unconverted]
 
         transport_amount = 0.0
         transport_status = "unknown"
@@ -335,13 +392,34 @@ class BudgetOptimizationAgent(BaseAgent):
         transport_note: Optional[str] = None
         selected_transport: Optional[Tuple[str, str, float, float, str, str]] = None
 
-        if convertible_transport_options:
-            convertible_transport_options.sort(key=lambda x: x[2])
-            selected_transport = convertible_transport_options[0]
-            transport_amount = selected_transport[2]
+        if outbound_convertible and return_convertible:
+            best_out = min(outbound_convertible, key=lambda x: x[6])
+            same_mode_returns = [r for r in return_convertible if r[0] == best_out[0]]
+            best_ret = min(same_mode_returns or return_convertible, key=lambda x: x[6])
+            combined_total = round(best_out[2] + best_ret[2], 2)
+            selected_transport = (
+                best_out[0],
+                best_out[1],
+                combined_total,
+                combined_total,
+                user_currency,
+                f"Round-trip {best_out[0].title()}: Outbound {best_out[2]:g} + Return {best_ret[2]:g} {user_currency}",
+            )
+            transport_amount = combined_total
             transport_status = "quoted"
-            transport_provider = selected_transport[1]
-            transport_note = f"{selected_transport[0].title()}: {selected_transport[5]}"
+            transport_provider = best_out[1]
+            transport_note = selected_transport[5]
+            add_ref(best_out[1])
+            add_ref(best_ret[1])
+        elif outbound_convertible or return_convertible:
+            pool = list(outbound_convertible or return_convertible)
+            pool.sort(key=lambda x: x[6])
+            chosen = pool[0]
+            selected_transport = chosen[:6]
+            transport_amount = chosen[2]
+            transport_status = "quoted"
+            transport_provider = chosen[1]
+            transport_note = f"{chosen[0].title()}: {chosen[5]}"
             add_ref(transport_provider)
         elif unconverted_transport_options:
             mode, pid, raw_amt, raw_curr = min(unconverted_transport_options, key=lambda x: x[2])

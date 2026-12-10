@@ -19,6 +19,45 @@ from app.services.places.models import (
 from app.services.providers.exceptions import ProviderError, ProviderErrorCategory
 
 
+_GENERIC_NOISE_TAGS = {"natural", "building", "commercial", "catering", "accommodation", "tourism", "entertainment", "leisure"}
+
+_CATEGORY_LABEL_MAP: Dict[str, str] = {
+    "accommodation.hotel": "Hotel",
+    "accommodation.resort": "Resort",
+    "accommodation.guest_house": "Guest House",
+    "accommodation.hostel": "Hostel",
+    "accommodation.apartment": "Apartment",
+    "tourism.attraction": "Attraction",
+    "tourism.sights": "Landmark",
+    "entertainment.museum": "Museum",
+    "entertainment.zoo": "Zoo",
+    "entertainment.theme_park": "Theme Park",
+    "leisure.park": "Park",
+    "leisure.park.nature_reserve": "Nature Reserve",
+    "beach": "Beach",
+    "beach.beach_resort": "Beach Resort",
+}
+
+
+def _clean_geoapify_categories(raw_categories: Any) -> List[str]:
+    if not isinstance(raw_categories, list):
+        return []
+    cleaned: List[str] = []
+    for raw in raw_categories:
+        tok = str(raw).strip().lower()
+        if not tok or tok in _GENERIC_NOISE_TAGS:
+            continue
+        label = _CATEGORY_LABEL_MAP.get(tok)
+        if not label:
+            leaf = tok.split(".")[-1].replace("_", " ").strip()
+            if not leaf or leaf in _GENERIC_NOISE_TAGS:
+                continue
+            label = leaf.title()
+        if label not in cleaned:
+            cleaned.append(label)
+    return cleaned
+
+
 class GeoapifyPlacesAdapter(BasePlacesAdapter):
     """Geoapify Places & Place Details v2 adapter (discovery only; no live room rates/booking)."""
 
@@ -53,9 +92,14 @@ class GeoapifyPlacesAdapter(BasePlacesAdapter):
             params["conditions"] = ",".join(query.conditions)
         return params
 
-    def _parse_feature(self, feature: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _parse_feature(
+        self, feature: Dict[str, Any], *, require_name: bool = False
+    ) -> Optional[Dict[str, Any]]:
         props = feature.get("properties")
         if not isinstance(props, dict):
+            return None
+        raw_name = props.get("name")
+        if require_name and (not isinstance(raw_name, str) or not raw_name.strip()):
             return None
 
         geom = feature.get("geometry") or {}
@@ -131,8 +175,12 @@ class GeoapifyPlacesAdapter(BasePlacesAdapter):
         return {
             "provider_id": self.provider.provider_id,
             "place_id": place_id,
-            "name": props.get("name"),
-            "categories": list(props.get("categories") or []),
+            "name": raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None,
+            "categories": [
+                str(c).strip()
+                for c in (props.get("categories") or [])
+                if str(c).strip() and str(c).strip().lower() not in _GENERIC_NOISE_TAGS
+            ],
             "coordinates": coordinates,
             "address": address,
             "distance_meters": props.get("distance"),
@@ -213,7 +261,7 @@ class GeoapifyPlacesAdapter(BasePlacesAdapter):
         for feature in payload["features"]:
             if not isinstance(feature, dict):
                 continue
-            item = self._parse_feature(feature)
+            item = self._parse_feature(feature, require_name=True)
             if item is not None:
                 parsed.append(item)
         return parsed
@@ -328,6 +376,41 @@ class GeoapifyPlacesAdapter(BasePlacesAdapter):
         if parsed is None or parsed["coordinates"] is None:
             return None
 
+        return PlaceGeocodeResult(
+            provider_id=self.provider.provider_id,
+            place_id=parsed["place_id"] or None,
+            formatted=(parsed["address"].formatted if parsed["address"] else None),
+            coordinates=parsed["coordinates"],
+            attribution=parsed["attribution"],
+        )
+
+    async def reverse_geocode(
+        self, latitude: float, longitude: float
+    ) -> Optional[PlaceGeocodeResult]:
+        """Resolve coordinates to a street/neighborhood address via Geoapify /v1/geocode/reverse."""
+        api_key = self._get_required_secret("GEOAPIFY_API_KEY")
+        resilience_cfg = getattr(self.provider, "resilience_config", None)
+        geocode_ttl = resilience_cfg.cache_geocode_ttl_seconds if resilience_cfg else 3600.0
+        payload, _, _ = await self._request_json(
+            "GET",
+            "https://api.geoapify.com/v1/geocode/reverse",
+            params={
+                "lat": latitude,
+                "lon": longitude,
+                "format": "geojson",
+                "limit": 1,
+                "apiKey": api_key,
+            },
+            cache_ttl_seconds=geocode_ttl,
+        )
+        if not isinstance(payload, dict) or not isinstance(payload.get("features"), list):
+            return None
+        features = payload["features"]
+        if not features or not isinstance(features[0], dict):
+            return None
+        parsed = self._parse_feature(features[0], require_name=False)
+        if parsed is None or parsed["coordinates"] is None:
+            return None
         return PlaceGeocodeResult(
             provider_id=self.provider.provider_id,
             place_id=parsed["place_id"] or None,

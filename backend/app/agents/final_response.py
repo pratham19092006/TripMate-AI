@@ -9,6 +9,7 @@ from app.services.guardrails import (
     sanitize_untrusted_text,
     validate_safe_external_url,
 )
+from app.services.transport_ranking import transport_option_rank_key
 from app.graph.state import (
     AccommodationOptionSummary,
     ActivityOptionSummary,
@@ -43,6 +44,39 @@ def _clean_text(value: Optional[str]) -> str:
 
 def _as_dict(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
+
+
+_HEX_PLACE_ID_RE = re.compile(r"^[0-9a-f]{20,}$", re.IGNORECASE)
+_NOISE_PLACE_TAGS = {"natural", "building", "commercial", "catering", "accommodation"}
+
+
+def _clean_place_category(raw_cat: Any) -> Optional[str]:
+    if not raw_cat:
+        return None
+    tok = str(raw_cat).strip()
+    low = tok.lower()
+    if not low or low in _NOISE_PLACE_TAGS:
+        return None
+    mapping = {
+        "accommodation.hotel": "Hotel",
+        "accommodation.resort": "Resort",
+        "accommodation.guest_house": "Guest House",
+        "accommodation.hostel": "Hostel",
+        "accommodation.apartment": "Apartment",
+        "tourism.attraction": "Attraction",
+        "tourism.sights": "Landmark",
+        "entertainment.museum": "Museum",
+        "leisure.park": "Park",
+        "leisure.park.nature_reserve": "Nature Reserve",
+    }
+    if low in mapping:
+        return mapping[low]
+    if "." in low:
+        leaf = low.split(".")[-1].replace("_", " ").strip()
+        if not leaf or leaf in _NOISE_PLACE_TAGS:
+            return None
+        return leaf.title()
+    return tok
 
 
 def _extract_address(raw_addr: Any) -> Optional[str]:
@@ -290,22 +324,34 @@ class FinalResponseAgent(BaseAgent):
         options: List[TransportOptionSummary] = []
         notes: List[str] = []
 
-        # Flights
+        # Flights (outbound + return)
         fr = _as_dict(state.get("flight_research"))
         flight_offers = [o for o in (fr.get("offers") or []) if isinstance(o, Mapping)]
+        return_flight_offers = [o for o in (fr.get("return_offers") or []) if isinstance(o, Mapping)]
         flight_schedules = [s for s in (fr.get("schedules") or []) if isinstance(s, Mapping)]
+        return_flight_schedules = [s for s in (fr.get("return_schedules") or []) if isinstance(s, Mapping)]
         flights_status = self._mode_status(
             "flight_research_agent",
             fr,
             agent_statuses,
-            bool(flight_offers or flight_schedules),
+            bool(flight_offers or return_flight_offers or flight_schedules or return_flight_schedules),
         )
-        for offer in flight_offers:
+        tagged_offers: List[Tuple[str, Optional[str], Optional[str], Optional[str], Mapping[str, Any]]] = [
+            *(
+                ("outbound", state.get("departure_date"), fr.get("origin_iata"), fr.get("destination_iata"), o)
+                for o in flight_offers
+            ),
+            *(
+                ("return", fr.get("return_date") or state.get("return_date"), fr.get("destination_iata"), fr.get("origin_iata"), o)
+                for o in return_flight_offers
+            ),
+        ]
+        for leg_dir, leg_date, def_orig, def_dest, offer in tagged_offers:
             segs = [s for s in (offer.get("segments") or []) if isinstance(s, Mapping)]
             first_seg = segs[0] if segs else {}
             last_seg = segs[-1] if segs else {}
-            orig = first_seg.get("origin_iata") or fr.get("origin_iata")
-            dest = last_seg.get("destination_iata") or fr.get("destination_iata")
+            orig = first_seg.get("origin_iata") or def_orig
+            dest = last_seg.get("destination_iata") or def_dest
             route = f"{orig} -> {dest}" if orig and dest else None
             safe_url = validate_safe_external_url(offer.get("booking_url") or offer.get("deep_link"))
             prov = str(offer.get("provider_id") or fr.get("primary_provider") or "unknown")
@@ -319,15 +365,25 @@ class FinalResponseAgent(BaseAgent):
                 max(0, len(segs) - 1) if len(segs) >= 1 else offer.get("stops")
             )
             flight_num = first_seg.get("flight_number")
+            offer_price = offer.get("total_price")
+            has_valid_price = offer_price is not None and float(offer_price) > 0
             options.append(
                 TransportOptionSummary(
                     mode="flight",
+                    direction=leg_dir,  # type: ignore[arg-type]
+                    journey_date=str(leg_date) if leg_date else None,
                     title=f"Flight {flight_num or route or prov}",
                     provider_id=prov,
-                    data_kind="live_provider",
+                    data_kind="live_provider" if has_valid_price else "static_reference",
                     carrier_or_operator=sanitize_untrusted_text(str(carrier)) if carrier else None,
                     service_number=str(flight_num) if flight_num else None,
                     route=route,
+                    origin_name=sanitize_untrusted_text(str(first_seg.get("origin_name")))
+                    if first_seg.get("origin_name")
+                    else None,
+                    destination_name=sanitize_untrusted_text(str(last_seg.get("destination_name")))
+                    if last_seg.get("destination_name")
+                    else None,
                     departure_time=first_seg.get("departure_time"),
                     arrival_time=last_seg.get("arrival_time"),
                     departure_timezone=first_seg.get("departure_timezone"),
@@ -356,9 +412,19 @@ class FinalResponseAgent(BaseAgent):
                         provider_id=prov,
                     )
                 )
-        for sched in flight_schedules:
-            orig = sched.get("origin_iata") or fr.get("origin_iata")
-            dest = sched.get("destination_iata") or fr.get("destination_iata")
+        tagged_flight_schedules: List[Tuple[str, Optional[str], Optional[str], Optional[str], Mapping[str, Any]]] = [
+            *(
+                ("outbound", state.get("departure_date"), fr.get("origin_iata"), fr.get("destination_iata"), s)
+                for s in flight_schedules
+            ),
+            *(
+                ("return", fr.get("return_date") or state.get("return_date"), fr.get("destination_iata"), fr.get("origin_iata"), s)
+                for s in return_flight_schedules
+            ),
+        ]
+        for leg_dir, leg_date, def_orig, def_dest, sched in tagged_flight_schedules:
+            orig = sched.get("origin_iata") or def_orig
+            dest = sched.get("destination_iata") or def_dest
             prov = str(sched.get("provider_id") or fr.get("primary_provider") or "unknown")
             sched_carrier = (
                 sched.get("carrier_name")
@@ -369,6 +435,8 @@ class FinalResponseAgent(BaseAgent):
             options.append(
                 TransportOptionSummary(
                     mode="flight",
+                    direction=leg_dir,  # type: ignore[arg-type]
+                    journey_date=str(leg_date) if leg_date else None,
                     title=f"Schedule {sched.get('flight_number') or prov}",
                     provider_id=prov,
                     data_kind="static_reference",
@@ -405,74 +473,121 @@ class FinalResponseAgent(BaseAgent):
                 )
             )
 
-        # Trains
+        # Trains (outbound + return)
         tr = _as_dict(state.get("train_research"))
         train_fares = [f for f in (tr.get("fares") or []) if isinstance(f, Mapping)]
+        return_train_fares = [f for f in (tr.get("return_fares") or []) if isinstance(f, Mapping)]
         train_scheds = [s for s in (tr.get("schedules") or []) if isinstance(s, Mapping)]
+        return_train_scheds = [s for s in (tr.get("return_schedules") or []) if isinstance(s, Mapping)]
         train_avail = [a for a in (tr.get("availability") or []) if isinstance(a, Mapping)]
+        return_train_avail = [a for a in (tr.get("return_availability") or []) if isinstance(a, Mapping)]
         trains_status = self._mode_status(
             "train_research_agent",
             tr,
             agent_statuses,
-            bool(train_fares or train_scheds or train_avail),
+            bool(
+                train_fares
+                or return_train_fares
+                or train_scheds
+                or return_train_scheds
+                or train_avail
+                or return_train_avail
+            ),
         )
-        avail_by_train = {
-            str(a.get("train_number")): (a.get("availability_text") or a.get("status"))
-            for a in train_avail
-            if a.get("train_number")
-        }
-        fare_by_train = {
-            str(f.get("train_number")): f for f in train_fares if f.get("train_number")
-        }
-        seen_trains = set()
-        for sched in train_scheds:
-            tnum = str(sched.get("train_number") or "")
-            seen_trains.add(tnum)
-            fare = fare_by_train.get(tnum, {})
-            prov = str(sched.get("provider_id") or tr.get("primary_provider") or "unknown")
-            sched_orig = sched.get("origin_station") or tr.get("origin_station")
-            sched_dest = sched.get("destination_station") or tr.get("destination_station")
-            route = f"{sched_orig} -> {sched_dest}" if sched_orig and sched_dest else None
-            options.append(
-                TransportOptionSummary(
-                    mode="train",
-                    title=f"Train {tnum} {sched.get('train_name') or ''}".strip(),
-                    provider_id=prov,
-                    data_kind="live_provider",
-                    carrier_or_operator="Rail" if not sched.get("train_name") else sanitize_untrusted_text(str(sched.get("train_name"))),
-                    service_number=tnum or None,
-                    route=route,
-                    departure_time=sched.get("departure_time"),
-                    arrival_time=sched.get("arrival_time"),
-                    duration_minutes=sched.get("duration_minutes") or sched.get("travel_time_minutes"),
-                    travel_class=fare.get("travel_class"),
-                    price=float(fare["total_fare"])
-                    if fare.get("total_fare") is not None
-                    else None,
-                    currency=fare.get("currency"),
-                    availability_status=avail_by_train.get(tnum),
+
+        def _build_avail_lookup(
+            records: List[Mapping[str, Any]],
+        ) -> Tuple[Dict[Tuple[str, str], str], Dict[str, str]]:
+            by_class: Dict[Tuple[str, str], str] = {}
+            by_train: Dict[str, str] = {}
+            for rec in records:
+                tnum_k = str(rec.get("train_number") or "").strip()
+                text_k = rec.get("availability_text") or rec.get("status")
+                if not tnum_k or not text_k:
+                    continue
+                tcls_k = str(rec.get("travel_class") or "").strip().upper()
+                text_str = str(text_k)
+                if tcls_k and (tnum_k, tcls_k) not in by_class:
+                    by_class[(tnum_k, tcls_k)] = text_str
+                if tnum_k not in by_train:
+                    by_train[tnum_k] = text_str
+            return by_class, by_train
+
+        out_avail_cls, out_avail_any = _build_avail_lookup(train_avail)
+        ret_avail_cls, ret_avail_any = _build_avail_lookup(return_train_avail)
+        train_legs = [
+            ("outbound", train_scheds, train_fares, out_avail_cls, out_avail_any, tr.get("journey_date") or state.get("departure_date"), tr.get("origin_station"), tr.get("destination_station")),
+            ("return", return_train_scheds, return_train_fares, ret_avail_cls, ret_avail_any, tr.get("return_journey_date") or state.get("return_date"), tr.get("destination_station"), tr.get("origin_station")),
+        ]
+        for leg_dir, leg_scheds, leg_fares, avail_by_cls, avail_by_train, leg_date, def_orig, def_dest in train_legs:
+            fares_by_train: Dict[str, List[Mapping[str, Any]]] = {}
+            for fare_row in leg_fares:
+                ftnum = str(fare_row.get("train_number") or "").strip()
+                if ftnum:
+                    fares_by_train.setdefault(ftnum, []).append(fare_row)
+            seen_trains = set()
+            for sched in leg_scheds:
+                tnum = str(sched.get("train_number") or "")
+                seen_trains.add(tnum)
+                matched_fares = fares_by_train.get(tnum) or [{}]
+                prov = str(sched.get("provider_id") or tr.get("primary_provider") or "unknown")
+                sched_orig = sched.get("origin_station") or def_orig
+                sched_dest = sched.get("destination_station") or def_dest
+                route = f"{sched_orig} -> {sched_dest}" if sched_orig and sched_dest else None
+                for fare in matched_fares:
+                    tcls = str(fare.get("travel_class") or "").strip().upper()
+                    matched_avail = (
+                        avail_by_cls.get((tnum, tcls)) if tcls else None
+                    ) or avail_by_train.get(tnum)
+                    options.append(
+                        TransportOptionSummary(
+                            mode="train",
+                            direction=leg_dir,  # type: ignore[arg-type]
+                            journey_date=str(leg_date) if leg_date else None,
+                            title=f"Train {tnum} {sched.get('train_name') or ''}".strip(),
+                            provider_id=prov,
+                            data_kind="live_provider",
+                            carrier_or_operator="Rail"
+                            if not sched.get("train_name")
+                            else sanitize_untrusted_text(str(sched.get("train_name"))),
+                            service_number=tnum or None,
+                            route=route,
+                            departure_time=sched.get("departure_time"),
+                            arrival_time=sched.get("arrival_time"),
+                            duration_minutes=sched.get("duration_minutes") or sched.get("travel_time_minutes"),
+                            travel_class=fare.get("travel_class"),
+                            price=float(fare["total_fare"]) if fare.get("total_fare") is not None else None,
+                            fare_basis="per_person",
+                            currency=fare.get("currency"),
+                            availability_status=matched_avail,
+                        )
+                    )
+            for fare in leg_fares:
+                tnum = str(fare.get("train_number") or "")
+                if tnum and tnum in seen_trains:
+                    continue
+                prov = str(fare.get("provider_id") or tr.get("primary_provider") or "unknown")
+                tcls = str(fare.get("travel_class") or "").strip().upper()
+                matched_avail = (
+                    avail_by_cls.get((tnum, tcls)) if tcls else None
+                ) or avail_by_train.get(tnum)
+                options.append(
+                    TransportOptionSummary(
+                        mode="train",
+                        direction=leg_dir,  # type: ignore[arg-type]
+                        journey_date=str(leg_date) if leg_date else None,
+                        title=f"Train {tnum or prov} ({fare.get('travel_class') or 'fare'})",
+                        provider_id=prov,
+                        data_kind="live_provider",
+                        service_number=tnum or None,
+                        route=f"{def_orig} -> {def_dest}" if def_orig and def_dest else None,
+                        travel_class=fare.get("travel_class"),
+                        price=float(fare["total_fare"]) if fare.get("total_fare") is not None else None,
+                        fare_basis="per_person",
+                        currency=fare.get("currency"),
+                        availability_status=matched_avail,
+                    )
                 )
-            )
-        for fare in train_fares:
-            tnum = str(fare.get("train_number") or "")
-            if tnum and tnum in seen_trains:
-                continue
-            prov = str(fare.get("provider_id") or tr.get("primary_provider") or "unknown")
-            options.append(
-                TransportOptionSummary(
-                    mode="train",
-                    title=f"Train {tnum or prov} ({fare.get('travel_class') or 'fare'})",
-                    provider_id=prov,
-                    data_kind="live_provider",
-                    service_number=tnum or None,
-                    travel_class=fare.get("travel_class"),
-                    price=float(fare["total_fare"])
-                    if fare.get("total_fare") is not None
-                    else None,
-                    currency=fare.get("currency"),
-                    availability_status=avail_by_train.get(tnum),
-                )
-            )
         if tr or trains_status in ("skipped", "failed"):
             provider_sources.append(
                 ProviderSourceMeta(
@@ -494,23 +609,28 @@ class FinalResponseAgent(BaseAgent):
                 )
             )
 
-        # Buses & Public Transit
+        # Buses & Public Transit (outbound + return)
         br = _as_dict(state.get("bus_research"))
         intercity = [b for b in (br.get("intercity_trips") or []) if isinstance(b, Mapping)]
+        return_intercity = [b for b in (br.get("return_intercity_trips") or []) if isinstance(b, Mapping)]
         transit_routes = [r for r in (br.get("transit_routes") or []) if isinstance(r, Mapping)]
         buses_status = self._mode_status(
             "bus_research_agent",
             br,
             agent_statuses,
-            bool(intercity or transit_routes),
+            bool(intercity or return_intercity or transit_routes),
         )
-        for trip in intercity:
+        tagged_buses: List[Tuple[str, Optional[str], Optional[str], Optional[str], Mapping[str, Any]]] = [
+            *(("outbound", br.get("travel_date") or state.get("departure_date"), br.get("origin"), br.get("destination"), b) for b in intercity),
+            *(("return", br.get("return_travel_date") or state.get("return_date"), br.get("destination"), br.get("origin"), b) for b in return_intercity),
+        ]
+        for leg_dir, leg_date, def_orig, def_dest, trip in tagged_buses:
             sched = _as_dict(trip.get("schedule"))
             fare = _as_dict(trip.get("fare"))
             op = _as_dict(trip.get("operator"))
             prov = str(trip.get("provider_id") or br.get("primary_provider") or "unknown")
-            orig = sched.get("origin") or br.get("origin")
-            dest = sched.get("destination") or br.get("destination")
+            orig = sched.get("origin") or def_orig
+            dest = sched.get("destination") or def_dest
             safe_url = validate_safe_external_url(trip.get("booking_url"))
             avail_obj = _as_dict(trip.get("availability"))
             bus_avail = (
@@ -525,6 +645,8 @@ class FinalResponseAgent(BaseAgent):
             options.append(
                 TransportOptionSummary(
                     mode="bus",
+                    direction=leg_dir,  # type: ignore[arg-type]
+                    journey_date=str(leg_date) if leg_date else None,
                     title=f"Bus ({op.get('operator_name') or prov})",
                     provider_id=prov,
                     data_kind="live_provider",
@@ -541,6 +663,7 @@ class FinalResponseAgent(BaseAgent):
                     price=float(fare["fare_amount"])
                     if fare.get("fare_amount") is not None
                     else None,
+                    fare_basis="per_person",
                     currency=fare.get("currency"),
                     availability_status=bus_avail,
                     external_url=safe_url,
@@ -615,6 +738,16 @@ class FinalResponseAgent(BaseAgent):
             overall_transport = "unavailable"
 
         if options:
+            # Rank genuinely available & priced options first; push NOT AVAILABLE / unpriced last
+            options = [
+                pair[1]
+                for pair in sorted(
+                    enumerate(options),
+                    key=lambda pair: transport_option_rank_key(
+                        pair[1].mode, pair[1].price, pair[1].availability_status, pair[0]
+                    ),
+                )
+            ]
             notes.append(
                 "Transport fares and schedules preserve original provider values; no tickets have been booked."
             )
@@ -644,13 +777,21 @@ class FinalResponseAgent(BaseAgent):
 
         items: List[AccommodationOptionSummary] = []
         for acc in accoms:
+            hotel_label = sanitize_untrusted_text(acc.get("name"))
+            if not hotel_label or _HEX_PLACE_ID_RE.match(hotel_label):
+                continue
+
             prov = str(acc.get("provider_id") or hr.get("primary_provider") or "geoapify")
             contact = _as_dict(acc.get("contact"))
             fac = _as_dict(acc.get("facilities"))
-            amenities: List[str] = []
-            if fac.get("internet_access") is True:
+            amenities: List[str] = [
+                str(a).strip()
+                for a in (acc.get("amenities") or [])
+                if isinstance(a, str) and a.strip()
+            ]
+            if fac.get("internet_access") is True and "Wi-Fi" not in amenities:
                 amenities.append("Wi-Fi")
-            if fac.get("wheelchair") is True or str(fac.get("wheelchair") or "").lower() == "yes":
+            if (fac.get("wheelchair") is True or str(fac.get("wheelchair") or "").lower() == "yes") and "Wheelchair Accessible" not in amenities:
                 amenities.append("Wheelchair Accessible")
 
             raw_coords = acc.get("coordinates")
@@ -671,27 +812,54 @@ class FinalResponseAgent(BaseAgent):
                 )
             )
 
-            safe_website = validate_safe_external_url(acc.get("website") or contact.get("website"))
-            safe_img = validate_safe_external_url(acc.get("image_url"))
-            hotel_label = sanitize_untrusted_text(acc.get("name")) or str(
-                acc.get("place_id") or "Accommodation"
+            safe_website = validate_safe_external_url(
+                acc.get("link") or acc.get("website") or contact.get("website")
             )
+            safe_img = validate_safe_external_url(acc.get("image_url"))
+            raw_ppn = acc.get("price_per_night")
+            ppn = (
+                round(float(raw_ppn), 2)
+                if isinstance(raw_ppn, (int, float)) and not isinstance(raw_ppn, bool) and raw_ppn > 0
+                else None
+            )
+            raw_tot = acc.get("total_price")
+            tot = (
+                round(float(raw_tot), 2)
+                if isinstance(raw_tot, (int, float)) and not isinstance(raw_tot, bool) and raw_tot > 0
+                else None
+            )
+            has_price = ppn is not None or tot is not None
+            raw_cat = acc.get("category") or next(
+                (c for c in (acc.get("categories") or []) if _clean_place_category(c)),
+                None,
+            )
+            rating_val = acc.get("rating")
+            reviews_val = acc.get("reviews")
             items.append(
                 AccommodationOptionSummary(
                     name=hotel_label,
-                    category=acc.get("category") or (acc.get("categories") or [None])[0],
+                    category=_clean_place_category(raw_cat),
                     address=_extract_address(acc.get("address")),
                     coordinates=coords_obj,  # type: ignore[arg-type]
                     distance_meters=acc.get("distance_meters"),
-                    amenities=amenities,
+                    amenities=amenities[:8],
                     stars=acc.get("stars") if isinstance(acc.get("stars"), int) else None,
+                    rating=round(float(rating_val), 2)
+                    if isinstance(rating_val, (int, float)) and not isinstance(rating_val, bool)
+                    else None,
+                    reviews=int(reviews_val)
+                    if isinstance(reviews_val, (int, float)) and not isinstance(reviews_val, bool)
+                    else None,
+                    price_per_night=ppn,
+                    total_price=tot,
+                    currency=str(acc.get("currency")).upper() if (has_price and acc.get("currency")) else None,
                     phone=sanitize_untrusted_text(contact.get("phone")) if contact.get("phone") else None,
                     website=safe_website,
                     image_url=safe_img,
                     provider_id=prov,
                     data_kind="static_reference" if prov == "geoapify" else "live_provider",
                     is_bookable=bool(acc.get("is_bookable", False)) and prov != "geoapify",
-                    price_available=False,
+                    price_available=has_price,
                 )
             )
             if safe_website:
@@ -705,17 +873,29 @@ class FinalResponseAgent(BaseAgent):
                 )
 
         notes: List[str] = []
-        if hr.get("primary_provider") == "geoapify" or any(i.provider_id == "geoapify" for i in items):
+        if not items:
+            for w in hr.get("warnings") or []:
+                clean_w = sanitize_untrusted_text(str(w))
+                if clean_w and clean_w not in notes:
+                    notes.append(clean_w)
+            for err in hr.get("provider_errors") or []:
+                if isinstance(err, Mapping) and err.get("message"):
+                    msg = f"{err.get('provider_id', 'provider')}: {sanitize_untrusted_text(str(err['message']))}"
+                    if msg not in notes:
+                        notes.append(msg)
+        elif hr.get("primary_provider") == "geoapify" or any(i.provider_id == "geoapify" for i in items):
             notes.append(
                 "Accommodation listings come from Geoapify/OpenStreetMap place discovery; live pricing, live room availability, and bookings are not supported."
             )
 
+        has_live_pricing = any(i.price_available for i in items)
+        has_live_avail = bool(hr.get("supports_live_availability", False)) and has_live_pricing
         if hr or normalized_status in ("skipped", "failed"):
             provider_sources.append(
                 ProviderSourceMeta(
                     domain="hotels",
                     provider_id=hr.get("primary_provider"),
-                    data_kind="static_reference" if items else "unavailable",
+                    data_kind="live_provider" if has_live_pricing else ("static_reference" if items else "unavailable"),
                     retrieved_at=_parse_dt(hr.get("searched_at")),
                     attribution=hr.get("attribution"),
                     status=normalized_status,
@@ -729,17 +909,15 @@ class FinalResponseAgent(BaseAgent):
                     reason=self._agent_reason(
                         "hotel_research_agent",
                         agent_statuses,
-                        f"Hotel discovery is {normalized_status}.",
+                        notes[0] if notes else f"Hotel discovery is {normalized_status}.",
                     ),
                 )
             )
 
         return HotelSectionSummary(
             status=normalized_status,  # type: ignore[arg-type]
-            supports_live_pricing=bool(hr.get("supports_live_pricing", False))
-            and hr.get("primary_provider") != "geoapify",
-            supports_live_availability=bool(hr.get("supports_live_availability", False))
-            and hr.get("primary_provider") != "geoapify",
+            supports_live_pricing=has_live_pricing,
+            supports_live_availability=has_live_avail,
             accommodations=items,
             total_found=len(items),
             attribution=hr.get("attribution"),
@@ -763,6 +941,9 @@ class FinalResponseAgent(BaseAgent):
 
         activities: List[ActivityOptionSummary] = []
         for attr in attrs:
+            attr_label = sanitize_untrusted_text(attr.get("name"))
+            if not attr_label or _HEX_PLACE_ID_RE.match(attr_label):
+                continue
             prov = str(attr.get("provider_id") or dr.get("primary_provider") or "geoapify")
             safe_website = validate_safe_external_url(
                 attr.get("website") or _as_dict(attr.get("contact")).get("website")
@@ -786,13 +967,14 @@ class FinalResponseAgent(BaseAgent):
                 )
             )
             cats = attr.get("categories") or []
-            attr_label = sanitize_untrusted_text(attr.get("name")) or str(
-                attr.get("place_id") or "Attraction"
+            raw_cat = attr.get("category") or next(
+                (c for c in cats if _clean_place_category(c)),
+                None,
             )
             activities.append(
                 ActivityOptionSummary(
                     name=attr_label,
-                    category=attr.get("category") or (str(cats[0]) if cats else None),
+                    category=_clean_place_category(raw_cat),
                     address=_extract_address(attr.get("address")),
                     coordinates=coords_obj,  # type: ignore[arg-type]
                     distance_meters=attr.get("distance_meters"),

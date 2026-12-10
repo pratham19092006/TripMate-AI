@@ -28,7 +28,6 @@ import type {
 import { Badge, type BadgeVariant } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
-import { DestinationVisual } from "./ui/DestinationVisual";
 
 const PREFERENCE_OPTIONS: string[] = [
   "Adventure",
@@ -551,19 +550,14 @@ export const ExploreRecommendationsPanel: React.FC<ExploreRecommendationsPanelPr
                         className="tm-visual-card"
                         data-testid={`rec-dest-${dest.destination}`}
                       >
-                        <DestinationVisual
-                          destination={dest.destination}
-                          subtitle={dest.country_or_region}
-                          badgeText={`${dest.match_score}% Match`}
-                          height={136}
-                        />
                         <div className="tm-visual-card__body">
                           <div className="tm-item-card__top">
-                            <strong className="tm-item-card__title">
-                              {dest.destination}{" "}
-                              <span style={{ fontWeight: 500, color: "var(--color-text-secondary)", fontSize: "0.8125rem" }}>
-                                ({dest.country_or_region})
+                            <strong className="tm-place-title-rich">
+                              <span className="tm-place-pin" aria-hidden="true">
+                                <MapPin size={14} />
                               </span>
+                              <span>{dest.destination}</span>
+                              <span className="tm-place-region">{dest.country_or_region}</span>
                             </strong>
                             <Badge variant={matchBadgeVariant(dest.match_score)}>
                               {dest.match_score}% Match

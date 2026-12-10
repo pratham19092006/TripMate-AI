@@ -128,3 +128,138 @@ export function resolveDestinationVisual(
     isVerifiedPhoto: Boolean(safeCustom),
   };
 }
+
+const STOP_THUMB_CACHE = new Map<string, string | null>();
+const STOP_THUMB_INFLIGHT = new Map<string, Promise<string | null>>();
+
+function extractCityToken(destination: string): string {
+  return destination.replace(/\([^)]*\)/g, "").trim() || destination.trim();
+}
+
+export function buildItineraryStopImageQuery(
+  title: string,
+  category: string,
+  description: string | null | undefined,
+  destination: string
+): { primary: string; fallback: string } {
+  const city = extractCityToken(destination);
+  const cleanTitle = title.trim();
+  const combined = `${cleanTitle} ${description ?? ""}`.toLowerCase();
+  const isGenericTitle = /^(explore|visit|arrival|departure|transfer|check[- ]?in)/i.test(cleanTitle);
+
+  if (/pizza|pizzeria/i.test(combined)) {
+    return { primary: `${cleanTitle} ${city}`, fallback: "wood fired pizza restaurant dish" };
+  }
+  if (/cafe|coffee|bakery/i.test(combined)) {
+    return { primary: `${cleanTitle} ${city}`, fallback: "artisan cafe coffee pastry" };
+  }
+  if (/lunch\s*break|midday\s*meal|thali/i.test(combined)) {
+    return { primary: "Indian thali meal", fallback: "Indian traditional lunch food" };
+  }
+  if (/evening\s*leisure|night\s*market|dinner/i.test(combined)) {
+    return { primary: "night market evening dining", fallback: "outdoor restaurant evening lights" };
+  }
+  if (/\blake\b|natural\.water|\bwater\s*body\b|\bwaterfall\b/i.test(combined)) {
+    return {
+      primary: isGenericTitle ? "scenic lake nature landscape" : `${cleanTitle} ${city}`,
+      fallback: "scenic lake nature landscape",
+    };
+  }
+  if (/forest|\bpark\b|\bgarden\b|\bwildlife\b|natural\.forest/i.test(combined)) {
+    return {
+      primary: isGenericTitle ? "green forest nature park" : `${cleanTitle} ${city}`,
+      fallback: "green forest nature park",
+    };
+  }
+  if (category === "meal") {
+    return { primary: `${cleanTitle} ${city}`, fallback: "Indian restaurant local food" };
+  }
+  return {
+    primary: isGenericTitle ? `${city} landmark architecture` : `${cleanTitle} ${city}`,
+    fallback: `${city} travel landmark`,
+  };
+}
+
+function isUsablePhotoUrl(url?: string | null): boolean {
+  if (!isSafeMediaUrl(url) || hasCachedImageError(url)) return false;
+  return !/\.svg(\?|$)/i.test(url!.trim());
+}
+
+async function queryWikipediaThumbnail(searchTerm: string): Promise<string | null> {
+  if (typeof fetch !== "function") return null;
+  try {
+    const wikiUrl =
+      `https://en.wikipedia.org/w/api.php?action=query&generator=search` +
+      `&gsrsearch=${encodeURIComponent(searchTerm)}&gsrlimit=4` +
+      `&prop=pageimages&piprop=thumbnail&pithumbsize=240&format=json&origin=*`;
+    const res = await fetch(wikiUrl);
+    if (res.ok) {
+      const data = (await res.json()) as {
+        query?: { pages?: Record<string, { index?: number; thumbnail?: { source?: string } }> };
+      };
+      const pages = Object.values(data.query?.pages ?? {}).sort(
+        (a, b) => (a.index ?? 99) - (b.index ?? 99)
+      );
+      for (const page of pages) {
+        const src = page.thumbnail?.source;
+        if (isUsablePhotoUrl(src)) return src!;
+      }
+    }
+
+    const commonsUrl =
+      `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
+      `&gsrsearch=${encodeURIComponent(searchTerm)}&gsrlimit=4` +
+      `&prop=imageinfo&iiprop=url|mime&iiurlwidth=240&format=json&origin=*`;
+    const commonsRes = await fetch(commonsUrl);
+    if (commonsRes.ok) {
+      const cData = (await commonsRes.json()) as {
+        query?: {
+          pages?: Record<
+            string,
+            {
+              index?: number;
+              imageinfo?: Array<{ thumburl?: string; url?: string; mime?: string }>;
+            }
+          >;
+        };
+      };
+      const pages = Object.values(cData.query?.pages ?? {}).sort(
+        (a, b) => (a.index ?? 99) - (b.index ?? 99)
+      );
+      for (const page of pages) {
+        const info = page.imageinfo?.[0];
+        if (info?.mime && !/^image\/(jpeg|jpg|png|webp)$/i.test(info.mime)) continue;
+        const candidate = info?.thumburl || info?.url;
+        if (isUsablePhotoUrl(candidate)) return candidate!;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export async function fetchDynamicStopThumbnail(
+  primaryQuery: string,
+  fallbackQuery?: string
+): Promise<string | null> {
+  const cacheKey = `${primaryQuery}||${fallbackQuery ?? ""}`.toLowerCase();
+  if (STOP_THUMB_CACHE.has(cacheKey)) {
+    return STOP_THUMB_CACHE.get(cacheKey) ?? null;
+  }
+  const existing = STOP_THUMB_INFLIGHT.get(cacheKey);
+  if (existing) return existing;
+
+  const task = (async () => {
+    let url = await queryWikipediaThumbnail(primaryQuery);
+    if (!url && fallbackQuery && fallbackQuery.toLowerCase() !== primaryQuery.toLowerCase()) {
+      url = await queryWikipediaThumbnail(fallbackQuery);
+    }
+    STOP_THUMB_CACHE.set(cacheKey, url);
+    STOP_THUMB_INFLIGHT.delete(cacheKey);
+    return url;
+  })();
+
+  STOP_THUMB_INFLIGHT.set(cacheKey, task);
+  return task;
+}

@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -26,12 +27,12 @@ from app.services.providers import (
     get_provider_registry,
 )
 
-# Verified Geoapify Places v2 categories mapped from TravelPreference values
+# Verified Geoapify Places v2 categories mapped from TravelPreference values (no bare natural/building noise)
 _PREFERENCE_CATEGORY_MAP: Dict[str, Tuple[str, ...]] = {
     "sightseeing": ("tourism.attraction", "tourism.sights"),
     "heritage & culture": ("tourism.sights", "entertainment.museum"),
-    "nature & wildlife": ("leisure.park.nature_reserve", "natural", "entertainment.zoo"),
-    "adventure": ("tourism.attraction", "sport", "natural"),
+    "nature & wildlife": ("leisure.park.nature_reserve", "leisure.park", "entertainment.zoo"),
+    "adventure": ("tourism.attraction", "sport", "leisure.park"),
     "relaxation": ("leisure.park", "beach"),
     "beaches": ("beach", "beach.beach_resort"),
     "local food": ("catering.restaurant", "catering.cafe"),
@@ -46,6 +47,8 @@ _DEFAULT_CATEGORIES: Tuple[str, ...] = (
     "entertainment.museum",
     "leisure.park",
 )
+
+_HEX_ID_RE = re.compile(r"^[0-9a-f]{20,}$", re.IGNORECASE)
 
 
 def map_preferences_to_geoapify_categories(preferences: Sequence[str]) -> List[str]:
@@ -71,7 +74,8 @@ def _deduplicate_places(places: List[PlaceRecord]) -> List[PlaceRecord]:
     seen_geo_names = set()
 
     for place in places:
-        if not place.place_id and not place.name:
+        clean_name = (place.name or "").strip()
+        if not clean_name or _HEX_ID_RE.match(clean_name):
             continue
         if place.place_id:
             if place.place_id in seen_ids:
@@ -165,7 +169,7 @@ class DestinationActivitiesAgent(BaseAgent):
             raise ValueError("travel_preferences must be a list of preference strings.")
         categories = map_preferences_to_geoapify_categories(raw_prefs)
 
-        radius_meters = int(state.get("destination_search_radius_meters") or 10000)
+        radius_meters = min(max(int(state.get("destination_search_radius_meters") or 8000), 5000), 10000)
         fetch_limit = min(int(state.get("destination_fetch_limit") or 20), 40)
         max_results = int(state.get("destination_results_limit") or 15)
         searched_at = datetime.now(timezone.utc)
@@ -257,6 +261,7 @@ class DestinationActivitiesAgent(BaseAgent):
                         longitude=current_coords.longitude if current_coords else None,
                         place_id_filter=current_place_filter if not current_coords else None,
                         radius_meters=radius_meters,
+                        conditions=["named"],
                         limit=fetch_limit,
                     )
                 )
@@ -296,6 +301,7 @@ class DestinationActivitiesAgent(BaseAgent):
                             longitude=current_coords.longitude if current_coords else None,
                             place_id_filter=current_place_filter if not current_coords else None,
                             radius_meters=broad_radius,
+                            conditions=["named"],
                             limit=fetch_limit,
                         )
                     )
