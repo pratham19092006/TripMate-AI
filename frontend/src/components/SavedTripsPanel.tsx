@@ -88,7 +88,7 @@ function statusBadgeMeta(status: WorkflowStatus): { label: string; variant: Badg
     case "completed":
       return { label: "Completed", variant: "success" };
     case "completed_with_warnings":
-      return { label: "With Warnings", variant: "warning" };
+      return { label: "Plan Ready", variant: "success" };
     case "failed":
       return { label: "Failed", variant: "error" };
     default:
@@ -462,7 +462,7 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
                   >
                     <option value="all">All Statuses</option>
                     <option value="completed">Completed</option>
-                    <option value="completed_with_warnings">With Warnings</option>
+                    <option value="completed_with_warnings">Plan Ready (Partial)</option>
                     <option value="initialized">Initialized</option>
                     <option value="failed">Failed</option>
                   </select>

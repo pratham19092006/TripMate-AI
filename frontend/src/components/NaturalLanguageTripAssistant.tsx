@@ -1,7 +1,6 @@
 import React, { useState } from "react";
 import {
   AlertCircle,
-  AlertTriangle,
   ArrowRight,
   Bot,
   Calendar,
@@ -168,14 +167,6 @@ export const NaturalLanguageTripAssistant: React.FC<NaturalLanguageTripAssistant
     activeProviderLabel && activeModelId
       ? `${activeProviderLabel} · ${activeModelId}`
       : "TripMate AI Cloud Assistant";
-
-  const warningsList = Array.from(
-    new Set([
-      ...(intentResult?.warnings ?? []),
-      ...(previewResult?.warnings ?? []),
-      ...(clarificationSession?.warnings ?? []),
-    ])
-  );
 
   const handleAnalyzeRequest = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -460,21 +451,6 @@ export const NaturalLanguageTripAssistant: React.FC<NaturalLanguageTripAssistant
             <RefreshCw size={14} />
             Resume Session
           </Button>
-        </div>
-      )}
-
-      {/* Warnings Banner */}
-      {warningsList.length > 0 && (
-        <div className="tm-alert tm-alert--warning" style={{ marginTop: 16, marginBottom: 0 }}>
-          <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 2 }} />
-          <div>
-            <strong>Extraction &amp; Resolution Notes</strong>
-            <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
-              {warningsList.map((w, i) => (
-                <li key={i}>{w}</li>
-              ))}
-            </ul>
-          </div>
         </div>
       )}
 

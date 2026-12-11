@@ -4,6 +4,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from app.agents.base import AgentExecutionError, BaseAgent
 from app.agents.utils import sanitize_secret_message
+from app.services.flights.models import resolve_airport_timezone
 from app.services.guardrails import (
     guard_final_trip_response,
     sanitize_untrusted_text,
@@ -130,11 +131,30 @@ def _resolve_workflow_status(
     return "completed"
 
 
+_INTERNAL_AGENT_PREFIX_RE = re.compile(r"^(?:\[[a-z0-9_:-]+\]\s*)+", re.IGNORECASE)
+_INTERNAL_WARNING_RE = re.compile(
+    r"(?:"
+    r"Direct redBus SeatSeller integration is disabled"
+    r"|Apify token is configured, but no verified bus scraper actor_id"
+    r"|Destination coordinates not yet populated"
+    r"|(?:Train|Bus/transit|Flight offer|Schedule|Accommodation) provider '[^']+' failed"
+    r"|\((?:upstream_unavailable|invalid_response|authentication|rate_limit|timeout)\)"
+    r"|Geoapify POI data"
+    r"|Missing price data for categories:"
+    r"|Skipped '[^']+' on \d{4}-\d{2}-\d{2} due to opening hours"
+    r")",
+    re.IGNORECASE,
+)
+
+
 def _add_unique(target: List[str], items: Iterable[str]) -> None:
     seen = set(target)
     for item in items:
         cleaned = _clean_text(item).strip()
-        if cleaned and cleaned not in seen:
+        cleaned = _INTERNAL_AGENT_PREFIX_RE.sub("", cleaned).strip()
+        if not cleaned or _INTERNAL_WARNING_RE.search(cleaned):
+            continue
+        if cleaned not in seen:
             seen.add(cleaned)
             target.append(cleaned)
 
@@ -386,8 +406,8 @@ class FinalResponseAgent(BaseAgent):
                     else None,
                     departure_time=first_seg.get("departure_time"),
                     arrival_time=last_seg.get("arrival_time"),
-                    departure_timezone=first_seg.get("departure_timezone"),
-                    arrival_timezone=last_seg.get("arrival_timezone"),
+                    departure_timezone=first_seg.get("departure_timezone") or resolve_airport_timezone(orig),
+                    arrival_timezone=last_seg.get("arrival_timezone") or resolve_airport_timezone(dest),
                     duration_minutes=offer.get("total_duration_minutes"),
                     stops=stops_count if isinstance(stops_count, int) and stops_count >= 0 else None,
                     travel_class=offer.get("cabin_class"),

@@ -492,3 +492,79 @@ def test_parallel_workflow_preserves_valid_partial_records_while_quarantining_ba
     resp = FinalTripResponse.model_validate(final_state["final_response"])
     assert resp.transport.alternatives_count == 1
 
+
+def test_guard_final_trip_response_preserves_independent_return_prices() -> None:
+    """Return prices for flights, trains, and buses must never be wiped when they differ from outbound."""
+    state = {
+        "flight_research": {
+            "offers": [{"total_price": 5100.0, "currency": "INR"}],
+            "return_offers": [{"total_price": 7450.0, "currency": "INR"}],
+        },
+        "train_research": {
+            "fares": [{"total_fare": 1200.0, "currency": "INR"}],
+            "return_fares": [{"total_fare": 1650.0, "currency": "INR"}],
+        },
+        "bus_research": {
+            "intercity_trips": [{"fare": {"fare_amount": 800.0, "currency": "INR"}}],
+            "return_intercity_trips": [{"fare": {"fare_amount": 950.0, "currency": "INR"}}],
+        },
+    }
+    raw_final = {
+        "request_id": "trip_ret_1",
+        "generated_at": "2026-12-11T00:00:00Z",
+        "workflow_status": "completed",
+        "trip_summary": {
+            "request_id": "trip_ret_1",
+            "source": "Delhi (DEL)",
+            "destination": "Goa (GOI)",
+            "departure_date": "2026-12-20",
+            "return_date": "2026-12-22",
+            "trip_duration_days": 3,
+            "travelers": 2,
+            "currency": "INR",
+            "transport_preference": "any",
+            "include_hotel_recommendations": True,
+        },
+        "request_summary": {
+            "request_id": "trip_ret_1",
+            "source": "Delhi (DEL)",
+            "destination": "Goa (GOI)",
+            "departure_date": "2026-12-20",
+            "return_date": "2026-12-22",
+            "trip_duration_days": 3,
+            "travelers": 2,
+            "currency": "INR",
+        },
+        "transport": {
+            "status": "available",
+            "flights_status": "available",
+            "trains_status": "available",
+            "buses_status": "available",
+            "alternatives_count": 6,
+            "options": [
+                {"mode": "flight", "direction": "outbound", "title": "F1", "price": 5100.0, "currency": "INR", "provider_id": "serpapi", "data_kind": "live_provider"},
+                {"mode": "flight", "direction": "return", "title": "F2", "price": 7450.0, "currency": "INR", "provider_id": "serpapi", "data_kind": "live_provider"},
+                {"mode": "train", "direction": "outbound", "title": "T1", "price": 1200.0, "currency": "INR", "provider_id": "railcore", "data_kind": "live_provider"},
+                {"mode": "train", "direction": "return", "title": "T2", "price": 1650.0, "currency": "INR", "provider_id": "railcore", "data_kind": "live_provider"},
+                {"mode": "bus", "direction": "outbound", "title": "B1", "price": 800.0, "currency": "INR", "provider_id": "apify", "data_kind": "live_provider"},
+                {"mode": "bus", "direction": "return", "title": "B2", "price": 950.0, "currency": "INR", "provider_id": "apify", "data_kind": "live_provider"},
+            ],
+        },
+        "hotels": {"status": "unavailable"},
+        "destination_activities": {"status": "unavailable"},
+        "itinerary": {"status": "unavailable"},
+        "budget": {"status": "unavailable", "currency": "INR"},
+    }
+    cleaned, g_warnings, g_errors = guard_final_trip_response(raw_final, state)
+    assert not g_errors, f"Unexpected guardrail errors: {g_errors} warnings: {g_warnings}"
+    opts = cleaned.transport.options
+    assert [(o.mode, o.direction, o.price, o.currency, o.provider_id) for o in opts] == [
+        ("flight", "outbound", 5100.0, "INR", "serpapi"),
+        ("flight", "return", 7450.0, "INR", "serpapi"),
+        ("train", "outbound", 1200.0, "INR", "railcore"),
+        ("train", "return", 1650.0, "INR", "railcore"),
+        ("bus", "outbound", 800.0, "INR", "apify"),
+        ("bus", "return", 950.0, "INR", "apify"),
+    ]
+
+

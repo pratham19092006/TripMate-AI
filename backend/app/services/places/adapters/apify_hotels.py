@@ -17,8 +17,11 @@ from app.services.providers.exceptions import (
 )
 
 
+DEFAULT_APIFY_HOTEL_ACTOR_ID = "voyager~booking-scraper"
+
+
 class ApifyHotelsAdapter(BasePlacesAdapter):
-    """Optional Apify hotel-actor adapter (skips cleanly unless APIFY_HOTEL_ACTOR_ID is configured)."""
+    """Apify hotel-actor adapter (defaults to voyager~booking-scraper unless APIFY_HOTEL_ACTOR_ID is set)."""
 
     provider_id = "apify"
     base_url = "https://api.apify.com/v2"
@@ -64,7 +67,11 @@ class ApifyHotelsAdapter(BasePlacesAdapter):
     ) -> List[AccommodationPlaceRecord]:
         self._require_capability(PlacesCapability.ACCOMMODATION_DISCOVERY)
         token = self._get_required_secret("APIFY_API_TOKEN")
-        actor_id = self.default_actor_id or os.environ.get("APIFY_HOTEL_ACTOR_ID")
+        actor_id = (
+            self.default_actor_id
+            or os.environ.get("APIFY_HOTEL_ACTOR_ID")
+            or DEFAULT_APIFY_HOTEL_ACTOR_ID
+        ).strip()
         if not actor_id:
             raise ProviderConfigurationError(
                 self.provider.provider_id,
@@ -118,8 +125,21 @@ class ApifyHotelsAdapter(BasePlacesAdapter):
                 if isinstance(raw_price, (int, float)) and not isinstance(raw_price, bool) and raw_price > 0
                 else None
             )
-            lat = item.get("lat") or item.get("latitude")
-            lng = item.get("lng") or item.get("longitude")
+            raw_stars = item.get("stars")
+            stars_val = (
+                int(raw_stars)
+                if isinstance(raw_stars, (int, float)) and not isinstance(raw_stars, bool) and 1 <= int(raw_stars) <= 5
+                else None
+            )
+            raw_reviews = item.get("reviews") or item.get("reviewsCount")
+            reviews_val = (
+                int(raw_reviews)
+                if isinstance(raw_reviews, (int, float)) and not isinstance(raw_reviews, bool) and raw_reviews >= 0
+                else None
+            )
+            loc = item.get("location") if isinstance(item.get("location"), dict) else {}
+            lat = item.get("lat") or item.get("latitude") or loc.get("lat")
+            lng = item.get("lng") or item.get("longitude") or loc.get("lng")
             coords = (
                 PlaceCoordinates(latitude=float(lat), longitude=float(lng))
                 if isinstance(lat, (int, float)) and isinstance(lng, (int, float))
@@ -131,6 +151,15 @@ class ApifyHotelsAdapter(BasePlacesAdapter):
                 if isinstance(url_raw, str) and url_raw.strip().startswith(("https://", "http://"))
                 else None
             )
+            img_raw = item.get("image") or item.get("imageUrl")
+            safe_img = (
+                img_raw.strip()
+                if isinstance(img_raw, str) and img_raw.strip().startswith(("https://", "http://"))
+                else None
+            )
+            addr_raw = item.get("address")
+            if isinstance(addr_raw, dict):
+                addr_raw = addr_raw.get("full") or addr_raw.get("street")
             records.append(
                 AccommodationPlaceRecord(
                     provider_id=self.provider.provider_id,
@@ -138,10 +167,13 @@ class ApifyHotelsAdapter(BasePlacesAdapter):
                     name=name.strip(),
                     categories=["Hotel"],
                     coordinates=coords,
-                    address=PlaceAddress(formatted=item.get("address")) if item.get("address") else None,
+                    address=PlaceAddress(formatted=str(addr_raw).strip()) if isinstance(addr_raw, str) and addr_raw.strip() else None,
+                    stars=stars_val,
+                    image_url=safe_img,
                     price_per_night=price_val,
                     currency=str(item.get("currency") or query.currency) if price_val is not None else None,
                     rating=float(item["rating"]) if isinstance(item.get("rating"), (int, float)) else None,
+                    reviews=reviews_val,
                     link=safe_url,
                     supports_live_pricing=price_val is not None,
                     supports_live_availability=price_val is not None,

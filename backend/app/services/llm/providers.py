@@ -139,6 +139,10 @@ def resolve_cloud_llm_configs(
 
     gemini_key = env_map.get("GEMINI_API_KEY")
     groq_key = env_map.get("GROQ_API_KEY")
+    if not _is_valid_secret_value(groq_key):
+        alt_grok_key = env_map.get("GROK_API_KEY")
+        if _is_valid_secret_value(alt_grok_key) and str(alt_grok_key).strip().startswith("gsk_"):
+            groq_key = alt_grok_key
     openrouter_key = env_map.get("OPENROUTER_API_KEY")
 
     groq_enabled = resolve_enabled_override("groq", True, env_map)

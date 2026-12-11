@@ -34,7 +34,7 @@ export interface TripFilterCriteria {
 export interface TripOrganizationLabels {
   lineageLabel: "Original" | "Modified Version";
   timeLabel: "Upcoming" | "In Progress" | "Past";
-  healthLabel: "Completed" | "With Warnings" | "Incomplete / Failed";
+  healthLabel: "Completed" | "Plan Ready" | "Incomplete / Failed";
 }
 
 export const DEFAULT_TRIP_FILTER_CRITERIA: TripFilterCriteria = {
@@ -70,9 +70,9 @@ export function classifyTripLabels(
     timeLabel = "In Progress";
   }
 
-  let healthLabel: "Completed" | "With Warnings" | "Incomplete / Failed" = "Completed";
+  let healthLabel: "Completed" | "Plan Ready" | "Incomplete / Failed" = "Completed";
   if (trip.status === "completed_with_warnings") {
-    healthLabel = "With Warnings";
+    healthLabel = "Plan Ready";
   } else if (trip.status === "failed" || trip.status === "initialized") {
     healthLabel = "Incomplete / Failed";
   }

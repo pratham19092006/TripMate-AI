@@ -19,6 +19,13 @@ from app.services.places.models import (
 from app.services.providers.exceptions import ProviderError, ProviderErrorCategory
 
 
+def _coerce_optional_str(value: Any) -> Optional[str]:
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
 _GENERIC_NOISE_TAGS = {"natural", "building", "commercial", "catering", "accommodation", "tourism", "entertainment", "leisure"}
 
 _CATEGORY_LABEL_MAP: Dict[str, str] = {
@@ -132,15 +139,18 @@ class GeoapifyPlacesAdapter(BasePlacesAdapter):
         )
 
         raw_contact = props.get("contact") if isinstance(props.get("contact"), dict) else {}
-        website = props.get("website")
+        website = _coerce_optional_str(props.get("website") or raw_contact.get("website"))
+        contact_phone = _coerce_optional_str(raw_contact.get("phone"))
+        contact_email = _coerce_optional_str(raw_contact.get("email"))
+        contact_fax = _coerce_optional_str(raw_contact.get("fax"))
         contact = (
             PlaceContact(
-                phone=raw_contact.get("phone"),
-                email=raw_contact.get("email"),
-                fax=raw_contact.get("fax"),
+                phone=contact_phone,
+                email=contact_email,
+                fax=contact_fax,
                 website=website,
             )
-            if (raw_contact or website)
+            if any((contact_phone, contact_email, contact_fax, website))
             else None
         )
 
@@ -184,7 +194,7 @@ class GeoapifyPlacesAdapter(BasePlacesAdapter):
             "coordinates": coordinates,
             "address": address,
             "distance_meters": props.get("distance"),
-            "opening_hours": props.get("opening_hours"),
+            "opening_hours": _coerce_optional_str(props.get("opening_hours")),
             "contact": contact,
             "facilities": facilities,
             "stars": stars,
@@ -261,7 +271,10 @@ class GeoapifyPlacesAdapter(BasePlacesAdapter):
         for feature in payload["features"]:
             if not isinstance(feature, dict):
                 continue
-            item = self._parse_feature(feature, require_name=True)
+            try:
+                item = self._parse_feature(feature, require_name=True)
+            except Exception:
+                continue
             if item is not None:
                 parsed.append(item)
         return parsed

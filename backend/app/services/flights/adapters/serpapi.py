@@ -8,6 +8,7 @@ from app.services.flights.models import (
     FlightOfferQuery,
     FlightSegment,
     ProviderConnectivityResult,
+    resolve_airport_timezone,
 )
 from app.services.providers.exceptions import (
     ProviderAuthenticationError,
@@ -178,30 +179,37 @@ class SerpApiFlightAdapter(BaseFlightAdapter):
                 continue
 
             raw_legs = item.get("flights") or []
-            segments = [
-                FlightSegment(
-                    carrier_name=leg.get("airline"),
-                    flight_number=leg.get("flight_number"),
-                    origin_iata=(leg.get("departure_airport") or {}).get("id", query.origin_iata),
-                    origin_name=(leg.get("departure_airport") or {}).get("name"),
-                    destination_iata=(leg.get("arrival_airport") or {}).get(
-                        "id", query.destination_iata
-                    ),
-                    destination_name=(leg.get("arrival_airport") or {}).get("name"),
-                    departure_time=(leg.get("departure_airport") or {}).get("time"),
-                    arrival_time=(leg.get("arrival_airport") or {}).get("time"),
-                    duration_minutes=leg.get("duration"),
-                    aircraft=leg.get("airplane"),
+            segments = []
+            for leg in raw_legs:
+                if not isinstance(leg, dict):
+                    continue
+                dep_ap = leg.get("departure_airport") or {}
+                arr_ap = leg.get("arrival_airport") or {}
+                dep_iata = dep_ap.get("id", query.origin_iata)
+                arr_iata = arr_ap.get("id", query.destination_iata)
+                segments.append(
+                    FlightSegment(
+                        carrier_name=leg.get("airline"),
+                        flight_number=leg.get("flight_number"),
+                        origin_iata=dep_iata,
+                        origin_name=dep_ap.get("name"),
+                        destination_iata=arr_iata,
+                        destination_name=arr_ap.get("name"),
+                        departure_time=dep_ap.get("time"),
+                        arrival_time=arr_ap.get("time"),
+                        departure_timezone=resolve_airport_timezone(dep_iata),
+                        arrival_timezone=resolve_airport_timezone(arr_iata),
+                        duration_minutes=leg.get("duration"),
+                        aircraft=leg.get("airplane"),
+                    )
                 )
-                for leg in raw_legs
-                if isinstance(leg, dict)
-            ]
             offers.append(
                 FlightOffer(
                     provider_id=self.provider.provider_id,
                     offer_id=item.get("booking_token") or f"serpapi_{idx}",
                     total_price=numeric_price,
                     currency=query.currency,
+                    cabin_class=query.cabin_class,
                     total_duration_minutes=item.get("total_duration"),
                     stops=max(len(segments) - 1, 0),
                     segments=segments,

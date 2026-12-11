@@ -94,6 +94,8 @@ class FlightSegment(BaseModel):
     destination_name: Optional[str] = None
     departure_time: Optional[str] = None
     arrival_time: Optional[str] = None
+    departure_timezone: Optional[str] = None
+    arrival_timezone: Optional[str] = None
     duration_minutes: Optional[int] = None
     aircraft: Optional[str] = None
 
@@ -106,12 +108,47 @@ class FlightOffer(BaseModel):
     offer_id: Optional[str] = None
     total_price: float
     currency: str
+    cabin_class: Optional[str] = None
     total_duration_minutes: Optional[int] = None
     stops: int = 0
     is_live_mode: Optional[bool] = None
     expires_at: Optional[str] = None
     segments: List[FlightSegment] = Field(default_factory=list)
     retrieved_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+_IATA_TIMEZONES: Dict[str, str] = {
+    # Indian domestic & international hubs
+    "DEL": "Asia/Kolkata", "BOM": "Asia/Kolkata", "BLR": "Asia/Kolkata",
+    "MAA": "Asia/Kolkata", "CCU": "Asia/Kolkata", "HYD": "Asia/Kolkata",
+    "GOI": "Asia/Kolkata", "GOX": "Asia/Kolkata", "AMD": "Asia/Kolkata",
+    "PNQ": "Asia/Kolkata", "COK": "Asia/Kolkata", "JAI": "Asia/Kolkata",
+    "LKO": "Asia/Kolkata", "PAT": "Asia/Kolkata", "IXC": "Asia/Kolkata",
+    "ATQ": "Asia/Kolkata", "VNS": "Asia/Kolkata", "SXR": "Asia/Kolkata",
+    "GAU": "Asia/Kolkata", "BBI": "Asia/Kolkata", "TRV": "Asia/Kolkata",
+    "CCJ": "Asia/Kolkata", "IDR": "Asia/Kolkata", "NAG": "Asia/Kolkata",
+    "VTZ": "Asia/Kolkata", "IXB": "Asia/Kolkata", "RPR": "Asia/Kolkata",
+    "UDR": "Asia/Kolkata", "JDH": "Asia/Kolkata", "IXE": "Asia/Kolkata",
+    "STV": "Asia/Kolkata", "BDQ": "Asia/Kolkata", "DED": "Asia/Kolkata",
+    # Major international hubs
+    "DXB": "Asia/Dubai", "AUH": "Asia/Dubai", "SHJ": "Asia/Dubai",
+    "DOH": "Asia/Qatar", "SIN": "Asia/Singapore", "BKK": "Asia/Bangkok",
+    "KUL": "Asia/Kuala_Lumpur", "HKG": "Asia/Hong_Kong", "NRT": "Asia/Tokyo",
+    "HND": "Asia/Tokyo", "ICN": "Asia/Seoul", "DPS": "Asia/Makassar",
+    "CMB": "Asia/Colombo", "KTM": "Asia/Kathmandu", "DAC": "Asia/Dhaka",
+    "LHR": "Europe/London", "LGW": "Europe/London", "CDG": "Europe/Paris",
+    "FRA": "Europe/Berlin", "AMS": "Europe/Amsterdam", "ZRH": "Europe/Zurich",
+    "JFK": "America/New_York", "EWR": "America/New_York", "SFO": "America/Los_Angeles",
+    "LAX": "America/Los_Angeles", "ORD": "America/Chicago", "YYZ": "America/Toronto",
+    "SYD": "Australia/Sydney", "MEL": "Australia/Melbourne",
+}
+
+
+def resolve_airport_timezone(iata_code: Optional[str]) -> Optional[str]:
+    """Return IANA timezone for known airport IATA codes without fabricating unknown zones."""
+    if not iata_code or not isinstance(iata_code, str):
+        return None
+    return _IATA_TIMEZONES.get(iata_code.strip().upper())
 
 
 class FlightScheduleRecord(BaseModel):

@@ -318,3 +318,52 @@ def test_destination_fallback_categories_and_safe_media_extraction():
     assert dr["attractions"][0]["image_url"] == "https://commons.example.org/museum.jpg"
     assert any("Broadened attraction categories" in w for w in dr["warnings"])
 
+
+def test_geoapify_numeric_phone_and_malformed_feature_do_not_crash_activities_agent() -> None:
+    """Numeric Geoapify phone values are coerced to strings and malformed features do not crash the agent."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v2/places":
+            return httpx.Response(
+                200,
+                json={
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "properties": {
+                                "place_id": "geo_1",
+                                "name": "Gateway Monument",
+                                "categories": ["tourism.sights"],
+                                "lat": 18.922,
+                                "lon": 72.834,
+                                "contact": {"phone": 1800229930},
+                                "opening_hours": 24,
+                            }
+                        },
+                        {
+                            "properties": {
+                                "place_id": "geo_bad",
+                                "name": "Corrupt Coords Place",
+                                "categories": ["tourism.sights"],
+                                "lat": "not-a-float",
+                                "lon": 72.8,
+                            }
+                        },
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    agent = DestinationActivitiesAgent(
+        provider_registry=_geoapify_registry(),
+        transport=httpx.MockTransport(handler),
+        max_details_to_enrich=0,
+    )
+    out = asyncio.run(agent.execute(_base_state(with_coords=True)))
+    assert out.status == AgentStatus.COMPLETED
+    dr = out.state_updates["destination_research"]
+    assert len(dr["attractions"]) >= 1
+    assert dr["attractions"][0]["name"] == "Gateway Monument"
+    assert dr["attractions"][0]["contact"]["phone"] == "1800229930"
+    assert dr["attractions"][0]["opening_hours"] == "24"
+
+

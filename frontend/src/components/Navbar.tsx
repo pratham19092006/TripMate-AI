@@ -3,7 +3,7 @@ import { Menu, X } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
 import { Button } from "./ui/Button";
 
-export type NavTab = "home" | "dashboard" | "plan" | "profile" | "explore" | "saved";
+export type NavTab = "home" | "plan" | "profile" | "explore" | "saved";
 
 interface NavbarProps {
   variant?: "hero" | "solid";
@@ -15,7 +15,6 @@ interface NavbarProps {
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
   { id: "home", label: "Home" },
-  { id: "dashboard", label: "Dashboard" },
   { id: "plan", label: "Plan Trip" },
   { id: "explore", label: "Explore" },
   { id: "saved", label: "Saved Trips" },

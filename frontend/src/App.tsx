@@ -296,7 +296,6 @@ export const App: React.FC = () => {
       });
     } else if (
       tab === "home" ||
-      tab === "dashboard" ||
       tab === "profile" ||
       tab === "saved" ||
       tab === "explore"
@@ -384,24 +383,6 @@ export const App: React.FC = () => {
             onSelectTab={navigateTo}
             profileLabel={activeProfile?.display_name ?? activeProfile?.profile_id ?? null}
           />
-          {activeTab === "dashboard" && (
-            <TravelDashboard
-              activeProfile={activeProfile}
-              sharedTrips={activeProfile ? sharedTrips : undefined}
-              sharedRecommendations={activeProfile ? sharedRecommendations : undefined}
-              sharedLineageCache={activeProfile ? sharedLineageCache : undefined}
-              sharedLoading={sharedLoading}
-              sharedError={sharedError}
-              sharedRecWarning={sharedRecWarning}
-              onRefreshRequested={handleManualRefresh}
-              onLoadLineage={handleLoadLineage}
-              onStartNewTrip={handleStartNewTrip}
-              onOpenTripLineage={handleOpenTripLineage}
-              onNavigateToExplore={handleNavigateToExplore}
-              onNavigateToSavedTrips={handleNavigateToSavedTrips}
-              onNavigateToProfile={handleNavigateToProfile}
-            />
-          )}
           <Suspense
             fallback={
               <div className="tm-planner-stage" role="status" aria-live="polite">

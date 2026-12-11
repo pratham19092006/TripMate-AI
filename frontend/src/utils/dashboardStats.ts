@@ -157,7 +157,7 @@ export function computeDashboardTravelStats(
   const totalTrips = trips.length;
   const rawStatuses: Array<{ status: WorkflowStatus; label: string; count: number }> = [
     { status: "completed", label: "Completed", count: completedCount },
-    { status: "completed_with_warnings", label: "With Warnings", count: warningsCount },
+    { status: "completed_with_warnings", label: "Plan Ready", count: warningsCount },
     { status: "initialized", label: "Initialized", count: initializedCount },
     { status: "failed", label: "Failed", count: failedCount },
   ];

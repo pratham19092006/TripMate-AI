@@ -2131,7 +2131,8 @@ test("TravelDashboard renders guest empty state, loading/error states, stats, re
 
   assert.match(fullDashHtml, /Welcome Back, Riya/);
   assert.match(fullDashHtml, /Travel Statistics Overview/);
-  assert.match(fullDashHtml, /dashboard-status-chart/);
+  assert.doesNotMatch(fullDashHtml, /dashboard-status-chart/);
+  assert.doesNotMatch(fullDashHtml, /Notices &amp; Unavailable Sections/);
   assert.match(fullDashHtml, /Bali/);
   assert.match(fullDashHtml, /88% Match/);
   assert.match(fullDashHtml, /Delhi \(DEL\)[\s\S]*Goa \(GOI\)/);

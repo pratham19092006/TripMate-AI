@@ -769,28 +769,50 @@ def guard_final_trip_response(
         )
     working["external_links"] = safe_links[:MAX_PROVIDER_RECORDS_PER_LIST]
 
-    # 4. Verify displayed transport prices/currencies exist in upstream research
+    # 4. Verify displayed transport prices/currencies exist in upstream research (outbound & return independently)
     fr = state.get("flight_research") if isinstance(state.get("flight_research"), Mapping) else {}
     tr = state.get("train_research") if isinstance(state.get("train_research"), Mapping) else {}
     br = state.get("bus_research") if isinstance(state.get("bus_research"), Mapping) else {}
 
-    known_flight_prices = {
+    known_outbound_flight_prices = {
         round(float(o["total_price"]), 2)
         for o in (fr.get("offers") or [])
         if isinstance(o, Mapping) and is_valid_non_negative_number(o.get("total_price"))
     }
-    known_train_prices = {
+    known_return_flight_prices = {
+        round(float(o["total_price"]), 2)
+        for o in (fr.get("return_offers") or [])
+        if isinstance(o, Mapping) and is_valid_non_negative_number(o.get("total_price"))
+    }
+    known_flight_prices = known_outbound_flight_prices | known_return_flight_prices
+
+    known_outbound_train_prices = {
         round(float(f["total_fare"]), 2)
         for f in (tr.get("fares") or [])
         if isinstance(f, Mapping) and is_valid_non_negative_number(f.get("total_fare"))
     }
-    known_bus_prices = {
+    known_return_train_prices = {
+        round(float(f["total_fare"]), 2)
+        for f in (tr.get("return_fares") or [])
+        if isinstance(f, Mapping) and is_valid_non_negative_number(f.get("total_fare"))
+    }
+    known_train_prices = known_outbound_train_prices | known_return_train_prices
+
+    known_outbound_bus_prices = {
         round(float(t["fare"]["fare_amount"]), 2)
         for t in (br.get("intercity_trips") or [])
         if isinstance(t, Mapping)
         and isinstance(t.get("fare"), Mapping)
         and is_valid_non_negative_number(t["fare"].get("fare_amount"))
     }
+    known_return_bus_prices = {
+        round(float(t["fare"]["fare_amount"]), 2)
+        for t in (br.get("return_intercity_trips") or [])
+        if isinstance(t, Mapping)
+        and isinstance(t.get("fare"), Mapping)
+        and is_valid_non_negative_number(t["fare"].get("fare_amount"))
+    }
+    known_bus_prices = known_outbound_bus_prices | known_return_bus_prices
 
     transport = working.get("transport")
     if isinstance(transport, Mapping) and isinstance(transport.get("options"), list):
@@ -804,6 +826,7 @@ def guard_final_trip_response(
             price_val = opt_copy.get("price")
             if price_val is not None:
                 mode = opt_copy.get("mode")
+                direction = str(opt_copy.get("direction") or "").strip().lower()
                 rounded = round(float(price_val), 2) if is_valid_non_negative_number(price_val) else -1.0
                 if mode == "public_transit":
                     opt_copy["price"] = None
@@ -811,16 +834,32 @@ def guard_final_trip_response(
                     guardrail_warnings.append(
                         "Removed unsupported price from public_transit reference option."
                     )
-                elif (
-                    (mode == "flight" and rounded not in known_flight_prices)
-                    or (mode == "train" and rounded not in known_train_prices)
-                    or (mode == "bus" and rounded not in known_bus_prices)
-                ):
-                    opt_copy["price"] = None
-                    opt_copy["currency"] = None
-                    guardrail_errors.append(
-                        f"Cleared unsupported {mode} price not verified in upstream research."
+                else:
+                    flight_pool = (
+                        known_return_flight_prices
+                        if direction == "return"
+                        else (known_outbound_flight_prices if direction == "outbound" else known_flight_prices)
                     )
+                    train_pool = (
+                        known_return_train_prices
+                        if direction == "return"
+                        else (known_outbound_train_prices if direction == "outbound" else known_train_prices)
+                    )
+                    bus_pool = (
+                        known_return_bus_prices
+                        if direction == "return"
+                        else (known_outbound_bus_prices if direction == "outbound" else known_bus_prices)
+                    )
+                    if (
+                        (mode == "flight" and rounded not in flight_pool)
+                        or (mode == "train" and rounded not in train_pool)
+                        or (mode == "bus" and rounded not in bus_pool)
+                    ):
+                        opt_copy["price"] = None
+                        opt_copy["currency"] = None
+                        guardrail_errors.append(
+                            f"Cleared unsupported {mode} price not verified in upstream research."
+                        )
             checked_opts.append(opt_copy)
         working["transport"] = {**transport, "options": checked_opts}
 
