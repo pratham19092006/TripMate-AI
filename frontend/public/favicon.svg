@@ -1,0 +1,56 @@
+<svg viewBox="0 0 120 124" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="tmMascotGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#d8b4fe" stop-opacity="1" />
+      <stop offset="55%" stop-color="#a855f7" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#7c3aed" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="tmHelmetWhite" x1="25" y1="22" x2="95" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="60%" stop-color="#eef2ff" />
+      <stop offset="100%" stop-color="#cbd5e1" />
+    </linearGradient>
+    <linearGradient id="tmVioletGrad" x1="30" y1="24" x2="90" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a78bfa" />
+      <stop offset="55%" stop-color="#7c3aed" />
+      <stop offset="100%" stop-color="#5b21b6" />
+    </linearGradient>
+    <linearGradient id="tmVisorGrad" x1="35" y1="42" x2="85" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e293b" />
+      <stop offset="50%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#020617" />
+    </linearGradient>
+    <radialGradient id="tmCyanOrb" cx="45%" cy="35%" r="55%">
+      <stop offset="0%" stop-color="#e0f2fe" />
+      <stop offset="50%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#0284c7" />
+    </radialGradient>
+  </defs>
+  <rect x="75" y="76" width="16" height="24" rx="6" fill="url(#tmVioletGrad)" stroke="#4c1d95" stroke-width="1.2" />
+  <path d="M36 84 C24 81 18 71 15 62" stroke="#cbd5e1" stroke-width="8.5" stroke-linecap="round" />
+  <path d="M36 84 C24 81 18 71 15 62" stroke="#ffffff" stroke-width="5" stroke-linecap="round" />
+  <circle cx="14" cy="59" r="6" fill="url(#tmVioletGrad)" />
+  <path d="M10 54 L8 49 M14 53 L14 47 M18 55 L21 50" stroke="#e2e8f0" stroke-width="2.5" stroke-linecap="round" />
+  <path d="M84 84 C93 87 96 96 96 102" stroke="#cbd5e1" stroke-width="8" stroke-linecap="round" />
+  <path d="M84 84 C93 87 96 96 96 102" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round" />
+  <circle cx="96" cy="105" r="5.5" fill="url(#tmVioletGrad)" />
+  <path d="M38 78 C38 74 82 74 82 78 C84 96 76 112 60 112 C44 112 36 96 38 78 Z" fill="url(#tmHelmetWhite)" stroke="#cbd5e1" stroke-width="1.2" />
+  <path d="M38 78 C38 73 82 73 82 78 C82 85 73 90 60 90 C47 90 38 85 38 78 Z" fill="url(#tmVioletGrad)" />
+  <circle cx="60" cy="95" r="8" fill="#6d28d9" />
+  <circle cx="60" cy="95" r="6" fill="url(#tmCyanOrb)" />
+  <rect x="52" y="70" width="16" height="7" rx="3" fill="#475569" />
+  <circle cx="60" cy="13" r="10" fill="url(#tmMascotGlow)" />
+  <line x1="60" y1="26" x2="60" y2="14" stroke="#94a3b8" stroke-width="3" stroke-linecap="round" />
+  <circle cx="60" cy="13" r="4.8" fill="#d946ef" stroke="#f5d0fe" stroke-width="1" />
+  <rect x="23" y="45" width="9" height="22" rx="4.5" fill="url(#tmVioletGrad)" />
+  <rect x="88" y="45" width="9" height="22" rx="4.5" fill="url(#tmVioletGrad)" />
+  <line x1="25.5" y1="50" x2="25.5" y2="62" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" />
+  <line x1="94.5" y1="50" x2="94.5" y2="62" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" />
+  <rect x="28" y="27" width="64" height="48" rx="23" fill="url(#tmHelmetWhite)" stroke="#cbd5e1" stroke-width="1.2" />
+  <path d="M43 27 C50 24 70 24 77 27 C75 34 69 36 60 36 C51 36 45 34 43 27 Z" fill="url(#tmVioletGrad)" />
+  <rect x="34" y="37" width="52" height="33" rx="15" fill="url(#tmVisorGrad)" stroke="#334155" stroke-width="1.2" />
+  <path d="M40 42 C48 39 72 39 80 42" stroke="rgba(255,255,255,0.22)" stroke-width="2" stroke-linecap="round" />
+  <path d="M43 52 Q48 45 53 52" stroke="#38bdf8" stroke-width="3.6" stroke-linecap="round" fill="none" />
+  <path d="M67 52 Q72 45 77 52" stroke="#38bdf8" stroke-width="3.6" stroke-linecap="round" fill="none" />
+  <path d="M53 59 Q60 66 67 59" stroke="#38bdf8" stroke-width="3.6" stroke-linecap="round" fill="none" />
+</svg>
