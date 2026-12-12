@@ -11,6 +11,7 @@ import { TravelPlanningForm } from "../src/components/TravelPlanningForm";
 import { TravelProfilePanel } from "../src/components/TravelProfilePanel";
 import { NaturalLanguageTripAssistant } from "../src/components/NaturalLanguageTripAssistant";
 import { TripPlanResults } from "../src/components/TripPlanResults";
+import { TripMateBuddy } from "../src/components/TripMateBuddy";
 import { CoordinateMap } from "../src/components/ui/CoordinateMap";
 import {
   buildItineraryStopImageQuery,
@@ -935,18 +936,19 @@ test("Phase 6 modification API clients cover preview, confirmation execution, hi
 });
 
 test("Conversational AI assistant and TripModificationPanel render intent, clarification, preview confirmation, versions, and history", () => {
-  // Mode switcher renders in TravelPlanningForm while keeping Structured Form intact
+  // Plan Trip renders the Structured Form directly without Conversational AI switcher
   const formHtml = renderToStaticMarkup(React.createElement(TravelPlanningForm));
-  assert.match(formHtml, /Structured Form/);
-  assert.match(formHtml, />Conversational AI</);
+  assert.doesNotMatch(formHtml, />Conversational AI</);
   assert.doesNotMatch(formHtml, /Qwen3/i);
 
-  const chatModeHtml = renderToStaticMarkup(
-    React.createElement(TravelPlanningForm, { defaultInputMode: "chat" })
+  // Floating TripMate Buddy renders General and Trip with Agent modes
+  const buddyHtml = renderToStaticMarkup(
+    React.createElement(TripMateBuddy, { defaultOpen: true })
   );
-  assert.match(chatModeHtml, /Describe your trip in plain English/);
-  assert.match(chatModeHtml, /TripMate AI Cloud Assistant/);
-  assert.doesNotMatch(chatModeHtml, /Qwen3/i);
+  assert.match(buddyHtml, /TripMate Buddy/);
+  assert.match(buddyHtml, />General</);
+  assert.match(buddyHtml, />Trip with Agent</);
+  assert.doesNotMatch(buddyHtml, /Qwen3/i);
 
   // Assistant with ready confirmation state renders extracted fields, session ID, and confirmation buttons
   const readySession: ClarificationSessionResponse = {
@@ -1143,7 +1145,7 @@ test("TravelProfilePanel renders empty, loading, editable, saved, and error stat
     version: 2,
   };
 
-  const editorHtml = renderToStaticMarkup(
+  const summaryHtml = renderToStaticMarkup(
     React.createElement(TravelProfilePanel, {
       profile: sampleProfile,
       initialSuccess: "Travel profile saved (v2).",
@@ -1153,16 +1155,26 @@ test("TravelProfilePanel renders empty, loading, editable, saved, and error stat
       onNavigateToPlanner: () => undefined,
     })
   );
-  assert.match(editorHtml, /Meera/);
-  assert.match(editorHtml, /ID: prof_meera_1/);
-  assert.match(editorHtml, /v2/);
-  assert.match(editorHtml, /Travel profile saved \(v2\)\./);
-  assert.match(editorHtml, /Maximum budget must be greater than or equal to minimum budget\./);
-  assert.match(editorHtml, /Goa/);
-  assert.match(editorHtml, /Kyoto/);
-  assert.match(editorHtml, /Breakfast included/);
-  assert.match(editorHtml, /Vegetarian/);
-  assert.match(editorHtml, /Step-free access/);
+  assert.match(summaryHtml, /Meera/);
+  assert.match(summaryHtml, /ID: prof_meera_1/);
+  assert.match(summaryHtml, /Edit Profile/);
+  assert.match(summaryHtml, /Travel profile saved \(v2\)\./);
+  assert.match(summaryHtml, /Maximum budget must be greater than or equal to minimum budget\./);
+  assert.match(summaryHtml, /Goa/);
+  assert.match(summaryHtml, /Kyoto/);
+  assert.match(summaryHtml, /Breakfast included/);
+  assert.match(summaryHtml, /Vegetarian/);
+  assert.match(summaryHtml, /Step-free access/);
+
+  const editorHtml = renderToStaticMarkup(
+    React.createElement(TravelProfilePanel, {
+      profile: sampleProfile,
+      defaultEditing: true,
+      onProfileChange: () => undefined,
+      onProfileCleared: () => undefined,
+      onNavigateToPlanner: () => undefined,
+    })
+  );
   assert.match(editorHtml, /Save Profile Preferences/);
 });
 
@@ -1968,7 +1980,7 @@ test("TravelDashboard renders guest empty state, loading/error states, stats, re
   assert.match(guestHtml, /Your Interactive Travel Dashboard/);
   assert.match(guestHtml, /No Travel Profile Selected/);
   assert.match(guestHtml, /Start a New Trip/);
-  assert.match(guestHtml, /No trips yet/);
+  assert.match(guestHtml, /NEXT UPCOMING TRIP/);
 
   // 2. Loading & error state
   const loadErrHtml = renderToStaticMarkup(
@@ -2130,7 +2142,7 @@ test("TravelDashboard renders guest empty state, loading/error states, stats, re
   );
 
   assert.match(fullDashHtml, /Welcome Back, Riya/);
-  assert.match(fullDashHtml, /Travel Statistics Overview/);
+  assert.match(fullDashHtml, /NEXT UPCOMING TRIP/);
   assert.doesNotMatch(fullDashHtml, /dashboard-status-chart/);
   assert.doesNotMatch(fullDashHtml, /Notices &amp; Unavailable Sections/);
   assert.match(fullDashHtml, /Bali/);
@@ -2139,7 +2151,7 @@ test("TravelDashboard renders guest empty state, loading/error states, stats, re
   assert.doesNotMatch(fullDashHtml, /tm-dest-cover/);
   assert.match(fullDashHtml, /v2 of 2/);
   assert.match(fullDashHtml, /View Modification History \(1\)/);
-  assert.match(fullDashHtml, /Transport &amp; Accommodation Summary/);
+  assert.match(fullDashHtml, /Accommodation Summary/);
   assert.match(fullDashHtml, /Day-Wise Itinerary Overview/);
   assert.match(fullDashHtml, /Budget Breakdown/);
 });

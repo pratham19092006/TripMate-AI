@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { HeroLanding } from "./components/HeroLanding";
 import { Navbar, type NavTab } from "./components/Navbar";
 import { TravelDashboard } from "./components/TravelDashboard";
+import { TripMateBuddy } from "./components/TripMateBuddy";
 
 const ExploreRecommendationsPanel = lazy(() =>
   import("./components/ExploreRecommendationsPanel").then((mod) => ({
@@ -358,6 +359,7 @@ export const App: React.FC = () => {
             activeTab={activeTab}
             onSelectTab={navigateTo}
             onStartPlanning={handleStartPlanning}
+            profileLabel={activeProfile?.display_name ?? activeProfile?.profile_id ?? null}
           />
           <TravelDashboard
             activeProfile={activeProfile}
@@ -444,6 +446,21 @@ export const App: React.FC = () => {
           </Suspense>
         </>
       )}
+
+      <TripMateBuddy
+        activeProfile={activeProfile}
+        onTripGenerated={(plan) => {
+          handleTripCreated(plan);
+          setReopenedLineage({
+            original_request_id: plan.request_id,
+            active_request_id: plan.request_id,
+            total_versions: 1,
+            versions: [plan],
+            modification_history: [],
+          });
+          setActiveTab("plan");
+        }}
+      />
     </div>
   );
 };

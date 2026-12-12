@@ -640,3 +640,24 @@ export async function fetchProfileRecommendations(
     }
   );
 }
+
+export interface BuddyChatHistoryItem {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export async function sendBuddyChatMessage(payload: {
+  message: string;
+  history: BuddyChatHistoryItem[];
+  profile_id?: string | null;
+}): Promise<{ reply: string; provider_id?: string | null }> {
+  return requestJson<{ reply: string; provider_id?: string | null }>("/api/trips/chat", {
+    method: "POST",
+    body: payload,
+    networkErrorMessage: BACKEND_UNREACHABLE_MSG,
+    fallbackErrorMessage: "TripMate Buddy could not reply right now.",
+    invalidShapeMessage: "Received an invalid reply from TripMate Buddy.",
+    validator: (d): d is { reply: string; provider_id?: string | null } =>
+      isObjectRecord(d) && typeof d.reply === "string",
+  });
+}

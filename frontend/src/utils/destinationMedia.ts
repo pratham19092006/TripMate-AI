@@ -263,3 +263,48 @@ export async function fetchDynamicStopThumbnail(
   STOP_THUMB_INFLIGHT.set(cacheKey, task);
   return task;
 }
+
+const FAMOUS_LANDMARK_QUERIES: Record<string, string> = {
+  mumbai: "Gateway of India Mumbai",
+  goa: "Basilica of Bom Jesus Goa",
+  bali: "Tanah Lot Bali",
+  kochi: "Chinese fishing nets Kochi",
+  lisbon: "Belém Tower Lisbon",
+  london: "Tower Bridge London",
+  delhi: "India Gate New Delhi",
+  "new delhi": "India Gate New Delhi",
+  jaipur: "Hawa Mahal Jaipur",
+  manali: "Hadimba Devi Temple Manali",
+  udaipur: "City Palace Udaipur",
+  bengaluru: "Vidhana Soudha Bengaluru",
+  bangalore: "Vidhana Soudha Bengaluru",
+  kyoto: "Fushimi Inari-taisha Kyoto",
+  dubai: "Burj Khalifa Dubai",
+  rishikesh: "Lakshman Jhula Rishikesh",
+  paris: "Eiffel Tower Paris",
+  tokyo: "Senso-ji Tokyo",
+  singapore: "Marina Bay Sands Singapore",
+  bangkok: "Wat Arun Bangkok",
+  shimla: "Christ Church Shimla",
+  varanasi: "Dashashwamedh Ghat Varanasi",
+  agra: "Taj Mahal Agra",
+  alleppey: "Alappuzha backwaters",
+  darjeeling: "Darjeeling Himalayan Railway",
+  leh: "Pangong Tso Ladakh",
+  ladakh: "Pangong Tso Ladakh",
+};
+
+export function buildDestinationLandmarkQuery(
+  destination: string,
+  countryOrRegion?: string | null
+): string {
+  const key = normalizeDestinationKey(destination);
+  if (FAMOUS_LANDMARK_QUERIES[key]) {
+    return FAMOUS_LANDMARK_QUERIES[key];
+  }
+  const regionPart =
+    countryOrRegion && !/saved|requested/i.test(countryOrRegion)
+      ? ` ${countryOrRegion.split("·")[0].trim()}`
+      : "";
+  return `${destination.trim()}${regionPart} landmark`.trim();
+}

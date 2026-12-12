@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
@@ -13,7 +13,11 @@ from app.schemas.intent import (
     TravelIntentResponse,
 )
 from app.schemas.trip import CurrencyCode, TransportPreference, TravelPreference
-from app.services.llm.base import IntentModelOutputError
+from app.services.llm.base import (
+    IntentExtractionError,
+    IntentModelOutputError,
+    LLMCompletionResult,
+)
 from app.services.llm.gateway import LLMGateway
 
 _THINK_BLOCK_RE = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
@@ -97,6 +101,16 @@ def build_intent_extraction_messages(
     ]
 
 
+def _strip_json_noise(candidate: str) -> str:
+    """Clean common LLM JSON formatting quirks (code fences, trailing commas, JS comments)."""
+    text = candidate.strip()
+    # Remove single-line // comments outside strings where safe (start-of-line comments)
+    text = re.sub(r"(?m)^\s*//.*$", "", text)
+    # Remove trailing commas before } or ]
+    text = re.sub(r",\s*([}\]])", r"\1", text)
+    return text.strip()
+
+
 def parse_intent_json_output(raw_output: str) -> Dict[str, Any]:
     """Parse raw LLM text into a JSON dictionary, rejecting malformed or non-object payloads."""
     cleaned = _THINK_BLOCK_RE.sub("", raw_output.strip())
@@ -110,13 +124,31 @@ def parse_intent_json_output(raw_output: str) -> Dict[str, Any]:
             category="invalid_json",
         )
 
-    try:
-        parsed = json.loads(cleaned)
-    except json.JSONDecodeError as exc:
+    candidates = [cleaned, _strip_json_noise(cleaned)]
+    first_brace = cleaned.find("{")
+    last_brace = cleaned.rfind("}")
+    if first_brace != -1 and last_brace > first_brace:
+        extracted_obj = cleaned[first_brace : last_brace + 1]
+        candidates.append(extracted_obj)
+        candidates.append(_strip_json_noise(extracted_obj))
+
+    parsed: Any = None
+    last_exc: Optional[json.JSONDecodeError] = None
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            parsed = json.loads(candidate)
+            last_exc = None
+            break
+        except json.JSONDecodeError as exc:
+            last_exc = exc
+
+    if last_exc is not None:
         raise IntentModelOutputError(
-            f"LLM provider returned malformed JSON output (line {exc.lineno}, column {exc.colno}).",
+            f"LLM provider returned malformed JSON output (line {last_exc.lineno}, column {last_exc.colno}).",
             category="invalid_json",
-        ) from exc
+        ) from last_exc
 
     if not isinstance(parsed, dict):
         raise IntentModelOutputError(
@@ -197,6 +229,151 @@ def analyze_intent_completeness(
     return missing_required, unresolved_fields, unspecified_fields, warnings
 
 
+_MONTH_MAP = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6,
+    "jul": 7, "july": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+
+
+def _extract_dates_deterministically(text: str, ref_date: Optional[date]) -> List[date]:
+    """Extract explicit ISO or Month-Day dates from free text."""
+    found: List[date] = []
+    today = ref_date or date.today()
+
+    for m in re.finditer(r"\b(20\d{2})-(\d{2})-(\d{2})\b", text):
+        try:
+            found.append(date(int(m.group(1)), int(m.group(2)), int(m.group(3))))
+        except ValueError:
+            pass
+
+    if len(found) < 2:
+        month_pat = "|".join(_MONTH_MAP.keys())
+        for m in re.finditer(
+            rf"\b(?:({month_pat})\s+(\d{{1,2}})|(\d{{1,2}})\s+({month_pat}))(?:,?\s*(20\d{{2}}))?\b",
+            text,
+            re.IGNORECASE,
+        ):
+            mon_str = (m.group(1) or m.group(4)).lower()
+            day_num = int(m.group(2) or m.group(3))
+            year_num = int(m.group(5)) if m.group(5) else today.year
+            mon_num = _MONTH_MAP.get(mon_str)
+            if mon_num:
+                try:
+                    d = date(year_num, mon_num, day_num)
+                    if not m.group(5) and d < today:
+                        d = date(year_num + 1, mon_num, day_num)
+                    if d not in found:
+                        found.append(d)
+                except ValueError:
+                    pass
+
+    if not found:
+        if re.search(r"\btomorrow\b", text, re.IGNORECASE):
+            found.append(today + timedelta(days=1))
+        elif (in_days := re.search(r"\bin\s+(\d{1,3})\s+days?\b", text, re.IGNORECASE)):
+            found.append(today + timedelta(days=int(in_days.group(1))))
+
+    return found
+
+
+def parse_intent_deterministically(
+    query: str,
+    reference_date: Optional[date] = None,
+) -> TravelIntent:
+    """Deterministic Python fallback parser when all cloud LLM providers fail."""
+    text = " ".join(str(query).strip().split())
+    payload: Dict[str, Any] = {}
+
+    route_m = re.search(
+        r"\bfrom\s+([A-Za-z][A-Za-z\s\(\),]{1,40}?)\s+to\s+([A-Za-z][A-Za-z\s\(\),]{1,40}?)(?=\s+(?:on|from|for|under|with|depart|return|in|\d)|\s*$|[.,;!?])",
+        text,
+        re.IGNORECASE,
+    )
+    if route_m:
+        payload["source"] = {"status": "extracted", "value": route_m.group(1).strip(" ,.")}
+        payload["destination"] = {"status": "extracted", "value": route_m.group(2).strip(" ,.")}
+    else:
+        to_m = re.search(
+            r"\bto\s+([A-Za-z][A-Za-z\s\(\),]{1,40}?)(?=\s+(?:on|from|for|under|with|depart|return|in|\d)|\s*$|[.,;!?])",
+            text,
+            re.IGNORECASE,
+        )
+        if to_m:
+            payload["destination"] = {"status": "extracted", "value": to_m.group(1).strip(" ,.")}
+
+    dur_m = re.search(r"\b(\d{1,2})\s*-?\s*days?\b", text, re.IGNORECASE)
+    if dur_m:
+        days_val = max(1, min(60, int(dur_m.group(1))))
+        payload["trip_duration_days"] = {"status": "extracted", "value": days_val}
+
+    dates = _extract_dates_deterministically(text, reference_date)
+    if len(dates) >= 1:
+        payload["departure_date"] = {"status": "extracted", "value": dates[0].isoformat()}
+    if len(dates) >= 2 and dates[1] >= dates[0]:
+        payload["return_date"] = {"status": "extracted", "value": dates[1].isoformat()}
+
+    trav_m = re.search(
+        r"\b(\d{1,2})\s*(?:travelers?|travellers?|people|persons?|adults?|guests?|pax)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if trav_m:
+        payload["travelers"] = {"status": "extracted", "value": max(1, min(20, int(trav_m.group(1))))}
+    elif re.search(r"\bsolo\b", text, re.IGNORECASE):
+        payload["travelers"] = {"status": "extracted", "value": 1}
+    elif re.search(r"\bcouple\b", text, re.IGNORECASE):
+        payload["travelers"] = {"status": "extracted", "value": 2}
+
+    bud_m = re.search(
+        r"(?:₹|rs\.?|inr|usd|\$|eur|€|gbp|£|aed|budget|under)\s*(\d[\d,]*(?:\.\d+)?)\s*(k)?\b",
+        text,
+        re.IGNORECASE,
+    )
+    if bud_m:
+        amt = float(bud_m.group(1).replace(",", ""))
+        if bud_m.group(2):
+            amt *= 1000
+        payload["total_budget"] = {"status": "extracted", "value": amt}
+
+    for cur_code, pat in [
+        ("INR", r"(?:₹|\brs\.?\b|\binr\b)"),
+        ("USD", r"(?:\$|\busd\b)"),
+        ("EUR", r"(?:€|\beur\b)"),
+        ("GBP", r"(?:£|\bgbp\b)"),
+        ("AED", r"\baed\b"),
+    ]:
+        if re.search(pat, text, re.IGNORECASE):
+            payload["currency"] = {"status": "extracted", "value": cur_code}
+            break
+
+    for mode in ("flight", "train", "bus"):
+        if re.search(rf"\b{mode}s?\b", text, re.IGNORECASE):
+            payload["transport_preference"] = {"status": "extracted", "value": mode}
+            break
+
+    pref_hits = [
+        label
+        for label, kw in [
+            ("Beaches", r"\bbeach(?:es)?\b"),
+            ("Adventure", r"\badventure\b"),
+            ("Relaxation", r"\brelax(?:ation)?\b"),
+            ("Heritage & Culture", r"\b(?:heritage|culture|history|temple|fort)\b"),
+            ("Local Food", r"\b(?:food|cuisine|culinary)\b"),
+            ("Nature & Wildlife", r"\b(?:nature|wildlife|mountain|hill)\b"),
+            ("Nightlife", r"\bnightlife\b"),
+            ("Shopping", r"\bshopping\b"),
+            ("Family Friendly", r"\bfamily\b"),
+        ]
+        if re.search(kw, text, re.IGNORECASE)
+    ]
+    if pref_hits:
+        payload["travel_preferences"] = {"status": "extracted", "value": pref_hits}
+
+    return TravelIntent.model_validate(payload)
+
+
 class IntentExtractionService:
     """Service orchestrating provider-agnostic intent extraction and Pydantic validation."""
 
@@ -222,7 +399,12 @@ class IntentExtractionService:
                 category="validation_error",
             ) from exc
 
-    async def extract_intent(self, payload: TravelIntentRequest) -> TravelIntentResponse:
+    async def extract_intent(
+        self,
+        payload: TravelIntentRequest,
+        *,
+        allow_deterministic_fallback: bool = False,
+    ) -> TravelIntentResponse:
         """Extract typed TravelIntent from free text without executing travel planning."""
         gateway = self._get_gateway()
         request_id = f"intent_{uuid4().hex[:12]}"
@@ -232,10 +414,25 @@ class IntentExtractionService:
             payload.query,
             reference_date=payload.reference_date,
         )
-        intent, completion = await gateway.complete_structured_json(
-            messages,
-            self._parse_and_validate_intent,
-        )
+        try:
+            intent, completion = await gateway.complete_structured_json(
+                messages,
+                self._parse_and_validate_intent,
+            )
+        except IntentExtractionError:
+            if not allow_deterministic_fallback:
+                raise
+            intent = parse_intent_deterministically(
+                payload.query,
+                reference_date=payload.reference_date,
+            )
+            completion = LLMCompletionResult(
+                provider_id="local_parser",
+                model_id="deterministic_fallback",
+                content="{}",
+                fallback_used=True,
+                attempts=[],
+            )
 
         (
             missing_required,

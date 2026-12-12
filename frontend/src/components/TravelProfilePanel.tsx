@@ -8,6 +8,7 @@ import {
   Heart,
   Hotel,
   Loader2,
+  Pencil,
   Plus,
   Save,
   ShieldCheck,
@@ -198,6 +199,7 @@ const TagListEditor: React.FC<TagListEditorProps> = ({
 interface TravelProfilePanelProps {
   profile: UserTravelProfile | null;
   isLoading?: boolean;
+  defaultEditing?: boolean;
   initialError?: string | null;
   initialSuccess?: string | null;
   onProfileChange: (profile: UserTravelProfile) => void;
@@ -208,6 +210,7 @@ interface TravelProfilePanelProps {
 export const TravelProfilePanel: React.FC<TravelProfilePanelProps> = ({
   profile,
   isLoading = false,
+  defaultEditing = false,
   initialError = null,
   initialSuccess = null,
   onProfileChange,
@@ -215,6 +218,7 @@ export const TravelProfilePanel: React.FC<TravelProfilePanelProps> = ({
   onNavigateToPlanner,
 }) => {
   const [options, setOptions] = useState<TravelProfileOptionsResponse>(DEFAULT_OPTIONS);
+  const [isEditing, setIsEditing] = useState<boolean>(defaultEditing);
 
   // Empty-state inputs
   const [newDisplayName, setNewDisplayName] = useState("");
@@ -562,6 +566,7 @@ export const TravelProfilePanel: React.FC<TravelProfilePanelProps> = ({
 
     if (Object.keys(patch).length === 0) {
       setSuccessMessage("Your travel profile is already up to date.");
+      setIsEditing(false);
       return;
     }
 
@@ -571,6 +576,7 @@ export const TravelProfilePanel: React.FC<TravelProfilePanelProps> = ({
       const updated = await updateTravelProfile(profile.profile_id, patch);
       onProfileChange(updated.profile);
       setSuccessMessage(`Travel profile saved (v${updated.profile.version}).`);
+      setIsEditing(false);
     } catch (err) {
       if (err instanceof TripApiError) {
         setErrorMessage(err.message);
@@ -620,32 +626,127 @@ export const TravelProfilePanel: React.FC<TravelProfilePanelProps> = ({
     );
   }
 
+  const paceLabel =
+    options.trip_paces.find((p) => p.value === profile?.preferred_trip_pace)?.label ||
+    profile?.preferred_trip_pace ||
+    "Not specified";
+  const styleLabel =
+    options.travel_styles.find((s) => s.value === profile?.travel_style)?.label ||
+    profile?.travel_style ||
+    "Not specified";
+  const profileInitials = (profile?.display_name || "TP")
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || "")
+    .join("") || "TP";
+
   return (
     <main className="tm-planner-stage" data-testid="travel-profile-panel">
-      <div className="tm-planner-heading">
-        <h2>Your Travel Profile</h2>
-        <p>
-          Save your persistent travel style, preferred currency, transport, and optional notes.
-          Explicit instructions on any trip request always take priority.
-        </p>
-      </div>
-
-      <Card className="tm-form-card tm-result-card--wide">
-        {errorMessage && (
-          <div className="tm-alert tm-alert--error" role="alert">
-            <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
-            <span>{errorMessage}</span>
+      <div className="tm-profile-layout">
+        {/* Hero Header */}
+        <div className="tm-profile-hero">
+          <div className="tm-profile-hero__identity">
+            <div className="tm-profile-avatar" aria-hidden="true">
+              {profileInitials}
+            </div>
+            <div>
+              <div className="tm-planner-hero__eyebrow">
+                <User size={14} />
+                <span>Personal Travel Identity</span>
+              </div>
+              <h2>
+                {profile ? profile.display_name || "Your Travel Profile" : "Your Travel Profile"}
+              </h2>
+              <p>
+                {profile
+                  ? "Your saved preferences automatically personalize recommendations and serve as optional defaults when planning trips."
+                  : "Save your persistent travel style, preferred currency, transport, and optional notes."}
+              </p>
+              {profile && (
+                <div className="tm-profile-hero__badges">
+                  <span className="tm-hero-pill">ID: {profile.profile_id}</span>
+                </div>
+              )}
+            </div>
           </div>
-        )}
 
-        {successMessage && (
-          <div className="tm-alert tm-alert--success" role="status">
-            <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 1 }} />
-            <span>{successMessage}</span>
-          </div>
-        )}
+          {profile && (
+            <div className="tm-saved-hero__actions">
+              {!isEditing ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    syncDraftFromProfile(profile);
+                    setFieldErrors({});
+                    setErrorMessage(null);
+                    setSuccessMessage(null);
+                    setIsEditing(true);
+                  }}
+                >
+                  <Pencil size={14} />
+                  Edit Profile
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    syncDraftFromProfile(profile);
+                    setFieldErrors({});
+                    setErrorMessage(null);
+                    setIsEditing(false);
+                  }}
+                  disabled={isBusy}
+                >
+                  <X size={14} />
+                  Cancel Editing
+                </Button>
+              )}
+              {onNavigateToPlanner && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={onNavigateToPlanner}
+                >
+                  Plan a Trip
+                  <ArrowRight size={14} />
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleDeleteProfile}
+                disabled={isBusy}
+              >
+                <Trash2 size={14} />
+                Delete Profile
+              </Button>
+            </div>
+          )}
+        </div>
 
-        {!profile ? (
+        <Card className="tm-profile-shell-card">
+          {errorMessage && (
+            <div className="tm-alert tm-alert--error" role="alert">
+              <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>{errorMessage}</span>
+            </div>
+          )}
+
+          {successMessage && (
+            <div className="tm-alert tm-alert--success" role="status">
+              <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>{successMessage}</span>
+            </div>
+          )}
+
+          {!profile ? (
           <div className="tm-profile-empty" data-testid="travel-profile-empty">
             <div className="tm-profile-empty__header">
               <div className="tm-profile-empty__icon">
@@ -741,45 +842,211 @@ export const TravelProfilePanel: React.FC<TravelProfilePanelProps> = ({
               </Button>
             </form>
           </div>
+        ) : !isEditing ? (
+          <div className="tm-profile-view" data-testid="travel-profile-summary">
+            <div className="tm-profile-bento">
+              {/* Card 1: Identity, Pace & Budget */}
+              <div className="tm-profile-view-card">
+                <div className="tm-section__header" style={{ marginBottom: 12 }}>
+                  <h4 className="tm-section__title">
+                    <User size={16} color="#5B46F6" />
+                    Identity, Pace &amp; Budget
+                  </h4>
+                </div>
+                <div className="tm-profile-stat-grid">
+                  <div className="tm-profile-stat-box">
+                    <small>Display Name</small>
+                    <strong>{profile.display_name || "Traveler"}</strong>
+                  </div>
+                  <div className="tm-profile-stat-box">
+                    <small>Travel Style</small>
+                    <strong>{styleLabel}</strong>
+                  </div>
+                  <div className="tm-profile-stat-box">
+                    <small>Preferred Trip Pace</small>
+                    <strong>{paceLabel}</strong>
+                  </div>
+                  <div className="tm-profile-stat-box">
+                    <small>Currency &amp; Budget</small>
+                    <strong className="tabular-nums">
+                      {profile.preferred_currency || "INR"}
+                      {profile.budget_range &&
+                      (profile.budget_range.min_amount != null ||
+                        profile.budget_range.max_amount != null)
+                        ? ` · ${profile.budget_range.min_amount?.toLocaleString() ?? "0"} – ${profile.budget_range.max_amount?.toLocaleString() ?? "∞"}`
+                        : " · Flexible"}
+                    </strong>
+                  </div>
+                </div>
+              </div>
+
+              {/* Card 2: Travel Types & Destinations */}
+              <div className="tm-profile-view-card">
+                <div className="tm-section__header" style={{ marginBottom: 12 }}>
+                  <h4 className="tm-section__title">
+                    <Compass size={16} color="#5B46F6" />
+                    Travel Types &amp; Destinations
+                  </h4>
+                </div>
+                <div className="tm-profile-tag-block">
+                  <small>Preferred Travel Types</small>
+                  {profile.preferred_travel_types.length > 0 ? (
+                    <div className="tm-chip-group">
+                      {profile.preferred_travel_types.map((t) => (
+                        <Badge key={t} variant="violet">
+                          {t}
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="tm-note-text">No travel types selected yet.</span>
+                  )}
+                </div>
+                <div className="tm-profile-tag-block" style={{ marginTop: 12 }}>
+                  <small>Saved Destinations</small>
+                  {profile.preferred_destinations.length > 0 ? (
+                    <div className="tm-chip-group">
+                      {profile.preferred_destinations.map((d) => (
+                        <Badge key={d} variant="muted">
+                          {d}
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="tm-note-text">No saved destinations yet.</span>
+                  )}
+                </div>
+              </div>
+
+              {/* Card 3: Transport & Accommodation */}
+              <div className="tm-profile-view-card">
+                <div className="tm-section__header" style={{ marginBottom: 12 }}>
+                  <h4 className="tm-section__title">
+                    <Hotel size={16} color="#5B46F6" />
+                    Transport &amp; Stays
+                  </h4>
+                </div>
+                <div className="tm-profile-stat-grid">
+                  <div className="tm-profile-stat-box">
+                    <small>Preferred Transport</small>
+                    <strong style={{ textTransform: "capitalize" }}>
+                      {profile.preferred_transport_modes.length > 0
+                        ? profile.preferred_transport_modes.join(", ")
+                        : "Flexible"}
+                    </strong>
+                  </div>
+                  <div className="tm-profile-stat-box">
+                    <small>Hotel Recommendations</small>
+                    <strong>
+                      {profile.accommodation_preferences?.include_hotel_recommendations === true
+                        ? "Included by default"
+                        : profile.accommodation_preferences?.include_hotel_recommendations === false
+                        ? "Skipped by default"
+                        : "Ask per trip"}
+                    </strong>
+                  </div>
+                </div>
+                <div className="tm-profile-tag-block" style={{ marginTop: 12 }}>
+                  <small>Accommodation Types &amp; Amenities</small>
+                  <div className="tm-chip-group">
+                    {(profile.accommodation_preferences?.preferred_types ?? []).map((t) => (
+                      <Badge key={t} variant="violet">
+                        {t}
+                      </Badge>
+                    ))}
+                    {(profile.accommodation_preferences?.preferred_amenities ?? []).map((a) => (
+                      <Badge key={a} variant="muted">
+                        {a}
+                      </Badge>
+                    ))}
+                    {(profile.accommodation_preferences?.preferred_types?.length ?? 0) === 0 &&
+                      (profile.accommodation_preferences?.preferred_amenities?.length ?? 0) === 0 && (
+                        <span className="tm-note-text">No stay preferences saved.</span>
+                      )}
+                  </div>
+                </div>
+                {profile.accommodation_preferences?.notes && (
+                  <p className="tm-note-text" style={{ marginTop: 8 }}>
+                    Notes: {profile.accommodation_preferences.notes}
+                  </p>
+                )}
+              </div>
+
+              {/* Card 4: Interests, Dietary & Accessibility */}
+              <div className="tm-profile-view-card">
+                <div className="tm-section__header" style={{ marginBottom: 12 }}>
+                  <h4 className="tm-section__title">
+                    <Heart size={16} color="#5B46F6" />
+                    Interests, Dietary &amp; Accessibility
+                  </h4>
+                </div>
+                <div className="tm-profile-tag-block">
+                  <small>Interests &amp; Activities</small>
+                  {profile.interests_and_activities.length > 0 ? (
+                    <div className="tm-chip-group">
+                      {profile.interests_and_activities.map((i) => (
+                        <Badge key={i} variant="violet">
+                          {i}
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="tm-note-text">No specific activities listed.</span>
+                  )}
+                </div>
+                <div className="tm-profile-tag-block" style={{ marginTop: 12 }}>
+                  <small>Dietary &amp; Accessibility</small>
+                  <div className="tm-chip-group">
+                    {profile.dietary_preferences.map((d) => (
+                      <Badge key={d} variant="muted">
+                        {d}
+                      </Badge>
+                    ))}
+                    {profile.accessibility_preferences.map((a) => (
+                      <Badge key={a} variant="muted">
+                        {a}
+                      </Badge>
+                    ))}
+                    {profile.dietary_preferences.length === 0 &&
+                      profile.accessibility_preferences.length === 0 && (
+                        <span className="tm-note-text">None specified.</span>
+                      )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         ) : (
           <form onSubmit={handleSaveUpdates} noValidate data-testid="travel-profile-editor">
-            {/* Profile Header */}
+            {/* Editor Header */}
             <div className="tm-profile-header">
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <h3 className="tm-results-header__title" style={{ fontSize: "1.25rem" }}>
-                    {profile.display_name || "Traveler Preferences"}
+                  <h3 className="tm-results-header__title" style={{ fontSize: "1.2rem" }}>
+                    Editing: {profile.display_name || "Traveler Preferences"}
                   </h3>
                   <Badge variant="violet">ID: {profile.profile_id}</Badge>
-                  <Badge variant="muted">v{profile.version}</Badge>
                   {hasUnsavedChanges && <Badge variant="warning">Unsaved changes</Badge>}
                 </div>
                 <p className="tm-note-text" style={{ marginTop: 4 }}>
-                  Used only as optional non-overriding context when planning new trips.
+                  Update your preferences below and click Save Profile Preferences when ready.
                 </p>
               </div>
-
               <div className="tm-nl-actions">
-                {onNavigateToPlanner && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={onNavigateToPlanner}
-                  >
-                    Plan a Trip
-                    <ArrowRight size={14} />
-                  </Button>
-                )}
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={handleDeleteProfile}
+                  onClick={() => {
+                    syncDraftFromProfile(profile);
+                    setFieldErrors({});
+                    setErrorMessage(null);
+                    setIsEditing(false);
+                  }}
                   disabled={isBusy}
                 >
-                  <Trash2 size={14} />
-                  Delete Profile
+                  <X size={14} />
+                  Cancel
                 </Button>
               </div>
             </div>
@@ -1214,7 +1481,8 @@ export const TravelProfilePanel: React.FC<TravelProfilePanelProps> = ({
             </div>
           </form>
         )}
-      </Card>
+        </Card>
+      </div>
     </main>
   );
 };

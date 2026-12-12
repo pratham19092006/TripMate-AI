@@ -338,15 +338,40 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
 
   return (
     <main className="tm-planner-stage" data-testid="saved-trips-panel">
-      <div className="tm-planner-heading">
-        <h2>Saved Trips &amp; Version Management</h2>
-        <p>
-          Search, filter, organize, inspect version history, reopen any saved version, or safely
-          delete individual versions and trip lineages.
-        </p>
-      </div>
+      <div className="tm-saved-layout">
+        <div className="tm-saved-hero">
+          <div className="tm-saved-hero__copy">
+            <div className="tm-planner-hero__eyebrow">
+              <History size={14} />
+              <span>Trip History &amp; Version Control</span>
+            </div>
+            <h2>Saved Trips &amp; Version Management</h2>
+            <p>
+              Search, filter, organize, inspect version history, reopen any saved version, or safely
+              delete individual versions and trip lineages.
+            </p>
+          </div>
+          {activeProfile && (
+            <div className="tm-saved-hero__actions">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={loadHistoryStandalone}
+                disabled={isLoading || busyItemId !== null}
+              >
+                <RefreshCw size={14} className={isLoading ? "tm-spin" : ""} />
+                Refresh
+              </Button>
+              <Button type="button" variant="primary" size="sm" onClick={onNavigateToPlanner}>
+                Plan New Trip
+                <ArrowRight size={14} />
+              </Button>
+            </div>
+          )}
+        </div>
 
-      <Card className="tm-form-card">
+        <Card className="tm-saved-shell-card">
         {errorMessage && (
           <div className="tm-alert tm-alert--error" role="alert">
             <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
@@ -389,11 +414,9 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
           </div>
         ) : (
           <div>
-            {/* Profile Ownership Header */}
-            <div className="tm-profile-header">
-              <div>
-                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <h3 className="tm-results-header__title" style={{ fontSize: "1.2rem" }}>
+              <div className="tm-saved-library-bar">
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <h3 className="tm-results-header__title" style={{ fontSize: "1.15rem", margin: 0 }}>
                     <History size={18} color="#5B46F6" style={{ verticalAlign: "middle", marginRight: 6 }} />
                     Saved Trip Library
                   </h3>
@@ -403,23 +426,6 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
                   </Badge>
                 </div>
               </div>
-              <div className="tm-nl-actions">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={loadHistoryStandalone}
-                  disabled={isLoading || busyItemId !== null}
-                >
-                  <RefreshCw size={14} className={isLoading ? "tm-spin" : ""} />
-                  Refresh
-                </Button>
-                <Button type="button" variant="primary" size="sm" onClick={onNavigateToPlanner}>
-                  Plan New Trip
-                  <ArrowRight size={14} />
-                </Button>
-              </div>
-            </div>
 
             {/* Search, Filter & Sort Toolbar */}
             <div className="tm-trip-toolbar" data-testid="saved-trips-toolbar">
@@ -584,52 +590,54 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
               )}
             </div>
 
-            {/* Destructive Delete Confirmation Banner */}
+            {/* Destructive Delete Confirmation Modal */}
             {confirmDeleteTarget && (
-              <div
-                className="tm-alert tm-alert--error"
-                role="alertdialog"
-                aria-label="Confirm trip deletion"
-                data-testid="confirm-delete-dialog"
-                style={{ marginTop: 16, flexDirection: "column", gap: 10 }}
-              >
-                <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
-                  <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-                  <div>
-                    <strong>Confirm Permanent Deletion</strong>
-                    <div style={{ marginTop: 2 }}>
-                      {confirmDeleteTarget.deleteLineage
-                        ? `Delete the entire trip lineage "${confirmDeleteTarget.trip.source} → ${confirmDeleteTarget.trip.destination}" including all ${confirmDeleteTarget.trip.versions_count} version(s) and modification history?`
-                        : `Delete only version ${confirmDeleteTarget.versionLabel} (${confirmDeleteTarget.targetRequestId}) of "${confirmDeleteTarget.trip.source} → ${confirmDeleteTarget.trip.destination}"? Other versions will remain intact.`}
+              <div className="tm-confirm-modal-backdrop" role="presentation">
+                <div
+                  className="tm-confirm-modal tm-alert tm-alert--error"
+                  role="alertdialog"
+                  aria-modal="true"
+                  aria-label="Confirm trip deletion"
+                  data-testid="confirm-delete-dialog"
+                >
+                  <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+                    <AlertTriangle size={20} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <div>
+                      <strong style={{ fontSize: "1rem" }}>Confirm Permanent Deletion</strong>
+                      <div style={{ marginTop: 4, lineHeight: 1.5 }}>
+                        {confirmDeleteTarget.deleteLineage
+                          ? `Delete the entire trip lineage "${confirmDeleteTarget.trip.source} → ${confirmDeleteTarget.trip.destination}" including all ${confirmDeleteTarget.trip.versions_count} version(s) and modification history?`
+                          : `Delete only version ${confirmDeleteTarget.versionLabel} (${confirmDeleteTarget.targetRequestId}) of "${confirmDeleteTarget.trip.source} → ${confirmDeleteTarget.trip.destination}"? Other versions will remain intact.`}
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div className="tm-nl-actions">
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    onClick={handleConfirmDelete}
-                    disabled={busyItemId !== null}
-                  >
-                    {busyItemId ? (
-                      <Loader2 size={14} className="tm-spin" />
-                    ) : (
-                      <Trash2 size={14} />
-                    )}
-                    {confirmDeleteTarget.deleteLineage
-                      ? `Confirm Delete Trip (${confirmDeleteTarget.trip.versions_count}v)`
-                      : `Confirm Delete ${confirmDeleteTarget.versionLabel}`}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setConfirmDeleteTarget(null)}
-                    disabled={busyItemId !== null}
-                  >
-                    Cancel
-                  </Button>
+                  <div className="tm-nl-actions" style={{ justifyContent: "flex-end", marginTop: 4 }}>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setConfirmDeleteTarget(null)}
+                      disabled={busyItemId !== null}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      onClick={handleConfirmDelete}
+                      disabled={busyItemId !== null}
+                    >
+                      {busyItemId ? (
+                        <Loader2 size={14} className="tm-spin" />
+                      ) : (
+                        <Trash2 size={14} />
+                      )}
+                      {confirmDeleteTarget.deleteLineage
+                        ? `Confirm Delete Trip (${confirmDeleteTarget.trip.versions_count}v)`
+                        : `Confirm Delete ${confirmDeleteTarget.versionLabel}`}
+                    </Button>
+                  </div>
                 </div>
               </div>
             )}
@@ -671,7 +679,7 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
                 </Button>
               </div>
             ) : (
-              <div className="tm-saved-grid" style={{ marginTop: 16 }}>
+              <div className="tm-saved-list" style={{ marginTop: 18 }}>
                 {filteredTrips.map((trip) => {
                   const statusMeta = statusBadgeMeta(trip.status);
                   const labels = classifyTripLabels(trip);
@@ -683,132 +691,141 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
                   return (
                     <article
                       key={trip.request_id}
-                      className="tm-visual-card"
+                      className="tm-saved-row-card"
                       data-testid={`saved-trip-card-${trip.request_id}`}
                     >
-                      <div className="tm-visual-card__body">
-                        <div className="tm-item-card__top">
-                          <strong className="tm-place-title-rich">
+                      <div className="tm-saved-row-card__top">
+                        <div className="tm-saved-row-card__route-wrap">
+                          <strong className="tm-place-title-rich tm-saved-row-card__route">
                             <span className="tm-place-pin" aria-hidden="true">
-                              <MapPin size={14} />
+                              <MapPin size={15} />
                             </span>
                             <span>{trip.source}</span>
-                            <ArrowRight size={14} color="#5B46F6" />
+                            <ArrowRight size={15} color="#5B46F6" />
                             <span className="tm-route-headline__dest">{trip.destination}</span>
                           </strong>
-                          <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
-                        </div>
-
-                        <div className="tm-item-card__badges">
-                          <Badge variant={labels.lineageLabel === "Original" ? "muted" : "violet"}>
-                            {labels.lineageLabel}
-                          </Badge>
-                          <Badge
-                            variant={
-                              labels.timeLabel === "Past"
-                                ? "muted"
-                                : labels.timeLabel === "In Progress"
-                                ? "success"
-                                : "violet"
-                            }
-                          >
-                            {labels.timeLabel}
-                          </Badge>
-                          <Badge variant="muted">
-                            {trip.versions_count > 1
-                              ? `v${trip.version} (${trip.versions_count} versions)`
-                              : `v${trip.version}`}
-                          </Badge>
-                          <Badge variant="muted">
-                            <span className="tabular-nums">
-                              {trip.total_budget != null
-                                ? `${trip.total_budget.toLocaleString()} ${trip.currency}`
-                                : `No cap (${trip.currency})`}
-                            </span>
-                          </Badge>
-                        </div>
-
-                        <div className="tm-item-card__meta tabular-nums">
-                          <CalendarDays
-                            size={13}
-                            style={{ verticalAlign: "text-bottom", marginRight: 4 }}
-                          />
-                          {trip.departure_date} to {trip.return_date} ({trip.trip_duration_days}d ·{" "}
-                          {trip.travelers} traveler(s))
-                        </div>
-
-                        <p
-                          className="tm-note-text"
-                          style={{ marginTop: 2, color: "var(--color-text-primary)" }}
-                        >
-                          {trip.summary_text}
-                        </p>
-
-                        <div className="tm-item-card__meta">
-                          Created: {formatDateTime(trip.created_at)} · Updated:{" "}
-                          {formatDateTime(trip.updated_at)}
-                        </div>
-
-                        <div className="tm-visual-card__footer">
-                          <div className="tm-nl-actions">
-                            <Button
-                              type="button"
-                              variant="primary"
-                              size="sm"
-                              onClick={() => handleOpenTripVersion(trip)}
-                              disabled={busyItemId !== null}
-                            >
-                              {isItemBusy ? (
-                                <Loader2 size={14} className="tm-spin" />
-                              ) : (
-                                <FolderOpen size={14} />
-                              )}
-                              Reopen Trip
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => handleToggleDetails(trip)}
-                              disabled={busyItemId !== null}
-                            >
-                              <GitBranch size={14} />
-                              {isExpanded ? (
-                                <>
-                                  Hide Versions <ChevronUp size={13} />
-                                </>
-                              ) : (
-                                <>
-                                  Versions ({trip.versions_count}) <ChevronDown size={13} />
-                                </>
-                              )}
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() =>
-                                setConfirmDeleteTarget({
-                                  trip,
-                                  targetRequestId: trip.request_id,
-                                  versionLabel: `v${trip.version}`,
-                                  deleteLineage: true,
-                                })
+                          <div className="tm-item-card__badges">
+                            <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+                            <Badge variant={labels.lineageLabel === "Original" ? "muted" : "violet"}>
+                              {labels.lineageLabel}
+                            </Badge>
+                            <Badge
+                              variant={
+                                labels.timeLabel === "Past"
+                                  ? "muted"
+                                  : labels.timeLabel === "In Progress"
+                                  ? "success"
+                                  : "violet"
                               }
-                              disabled={busyItemId !== null}
                             >
-                              <Trash2 size={14} />
-                              Delete Trip
-                            </Button>
+                              {labels.timeLabel}
+                            </Badge>
+                            <Badge variant="muted">
+                              {trip.versions_count > 1
+                                ? `v${trip.version} (${trip.versions_count} versions)`
+                                : `v${trip.version}`}
+                            </Badge>
                           </div>
                         </div>
+
+                        <div className="tm-saved-row-card__actions">
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            onClick={() => handleOpenTripVersion(trip)}
+                            disabled={busyItemId !== null}
+                          >
+                            {isItemBusy ? (
+                              <Loader2 size={14} className="tm-spin" />
+                            ) : (
+                              <FolderOpen size={14} />
+                            )}
+                            Reopen Trip
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => handleToggleDetails(trip)}
+                            disabled={busyItemId !== null}
+                          >
+                            <GitBranch size={14} />
+                            {isExpanded ? (
+                              <>
+                                Hide Versions <ChevronUp size={13} />
+                              </>
+                            ) : (
+                              <>
+                                Versions ({trip.versions_count}) <ChevronDown size={13} />
+                              </>
+                            )}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              setConfirmDeleteTarget({
+                                trip,
+                                targetRequestId: trip.request_id,
+                                versionLabel: `v${trip.version}`,
+                                deleteLineage: true,
+                              })
+                            }
+                            disabled={busyItemId !== null}
+                          >
+                            <Trash2 size={14} />
+                            Delete Trip
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="tm-saved-row-card__metrics">
+                        <div className="tm-saved-metric">
+                          <small>Travel Dates</small>
+                          <strong className="tabular-nums">
+                            <CalendarDays
+                              size={13}
+                              style={{ verticalAlign: "text-bottom", marginRight: 5, color: "#5B46F6" }}
+                            />
+                            {trip.departure_date} to {trip.return_date}
+                          </strong>
+                        </div>
+                        <div className="tm-saved-metric">
+                          <small>Duration &amp; Group</small>
+                          <strong className="tabular-nums">
+                            {trip.trip_duration_days}d · {trip.travelers} traveler(s)
+                          </strong>
+                        </div>
+                        <div className="tm-saved-metric">
+                          <small>Budget</small>
+                          <strong className="tabular-nums">
+                            {trip.total_budget != null
+                              ? `${trip.total_budget.toLocaleString()} ${trip.currency}`
+                              : `No cap (${trip.currency})`}
+                          </strong>
+                        </div>
+                        <div className="tm-saved-metric">
+                          <small>Last Updated</small>
+                          <strong>{formatDateTime(trip.updated_at)}</strong>
+                        </div>
+                      </div>
+
+                      {trip.summary_text && (
+                        <p className="tm-saved-row-card__summary">{trip.summary_text}</p>
+                      )}
+
+                      <div className="tm-saved-row-card__timestamps">
+                        Created: {formatDateTime(trip.created_at)} · Updated: {formatDateTime(trip.updated_at)}
+                      </div>
 
                       {/* Expanded Version Lineage & Modification History Drawer */}
                       {isExpanded && lineage && (
                         <div
                           className="tm-mod-preview-card"
                           data-testid={`trip-lineage-drawer-${rootId}`}
-                          style={{ marginTop: 10 }}
+                          style={{ marginTop: 14 }}
                         >
                           <div className="tm-item-card__top" style={{ marginBottom: 8 }}>
                             <strong style={{ fontSize: "0.85rem" }}>
@@ -828,7 +845,7 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
                                     <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                                       <strong>{isOriginal ? "v1 (Original)" : `v${vNum} (Modified)`}</strong>
                                       <Badge variant={statusBadgeMeta(ver.status).variant}>
-                                        {ver.status}
+                                        {statusBadgeMeta(ver.status).label}
                                       </Badge>
                                     </div>
                                     <div className="tm-item-card__meta">
@@ -852,24 +869,23 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
                                     >
                                       Reopen v{vNum}
                                     </Button>
-                                    {lineage.versions.length > 1 && (
-                                      <Button
-                                        type="button"
-                                        variant="outline"
-                                        size="sm"
-                                        onClick={() =>
-                                          setConfirmDeleteTarget({
-                                            trip,
-                                            targetRequestId: ver.request_id,
-                                            versionLabel: `v${vNum}`,
-                                            deleteLineage: false,
-                                          })
-                                        }
-                                        disabled={busyItemId !== null}
-                                      >
-                                        Delete v{vNum}
-                                      </Button>
-                                    )}
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() =>
+                                        setConfirmDeleteTarget({
+                                          trip,
+                                          targetRequestId: ver.request_id,
+                                          versionLabel: `v${vNum}`,
+                                          deleteLineage: lineage.versions.length <= 1,
+                                        })
+                                      }
+                                      disabled={busyItemId !== null}
+                                    >
+                                      <Trash2 size={13} />
+                                      Delete v{vNum}
+                                    </Button>
                                   </div>
                                 </div>
                               );
@@ -893,7 +909,6 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
                           )}
                         </div>
                       )}
-                      </div>
                     </article>
                   );
                 })}
@@ -977,7 +992,8 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
             </div>
           </div>
         )}
-      </Card>
+        </Card>
+      </div>
     </main>
   );
 };

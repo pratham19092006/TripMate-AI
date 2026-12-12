@@ -31,33 +31,179 @@ _TRAILING_IATA_RE = re.compile(r"(?:^|[\s,\-/])([A-Za-z]{3})$")
 _SECRET_QUERY_RE = re.compile(r"(api_key|access_key|apiKey|token)=([^&\s]+)", re.IGNORECASE)
 
 _CITY_TO_IATA: Dict[str, str] = {
+    # India — major hubs & popular destinations (nearest commercial airport)
     "delhi": "DEL",
     "new delhi": "DEL",
+    "ncr": "DEL",
+    "gurgaon": "DEL",
+    "gurugram": "DEL",
+    "noida": "DEL",
     "mumbai": "BOM",
     "bombay": "BOM",
     "goa": "GOI",
+    "panaji": "GOI",
+    "north goa": "GOX",
+    "south goa": "GOI",
     "bengaluru": "BLR",
     "bangalore": "BLR",
     "chennai": "MAA",
+    "madras": "MAA",
     "kolkata": "CCU",
+    "calcutta": "CCU",
     "hyderabad": "HYD",
     "jaipur": "JAI",
     "kochi": "COK",
     "cochin": "COK",
+    "alleppey": "COK",
+    "alappuzha": "COK",
+    "munnar": "COK",
     "pune": "PNQ",
     "ahmedabad": "AMD",
     "varanasi": "VNS",
+    "banaras": "VNS",
     "udaipur": "UDR",
     "amritsar": "ATQ",
     "lucknow": "LKO",
     "srinagar": "SXR",
-    "london": "LHR",
+    "kashmir": "SXR",
+    "gulmarg": "SXR",
+    "pahalgam": "SXR",
+    "leh": "IXL",
+    "ladakh": "IXL",
+    "manali": "KUU",
+    "kullu": "KUU",
+    "kasol": "KUU",
+    "shimla": "SLV",
+    "dharamshala": "DHM",
+    "mcleodganj": "DHM",
+    "rishikesh": "DED",
+    "haridwar": "DED",
+    "dehradun": "DED",
+    "mussoorie": "DED",
+    "nainital": "PGZ",
+    "chandigarh": "IXC",
+    "agra": "AGR",
+    "jodhpur": "JDH",
+    "jaisalmer": "JSA",
+    "bikaner": "BKB",
+    "ooty": "CJB",
+    "coimbatore": "CJB",
+    "kodaikanal": "IXM",
+    "madurai": "IXM",
+    "mysuru": "MYQ",
+    "mysore": "MYQ",
+    "coorg": "MYQ",
+    "darjeeling": "IXB",
+    "gangtok": "IXB",
+    "sikkim": "IXB",
+    "bagdogra": "IXB",
+    "guwahati": "GAU",
+    "shillong": "SHL",
+    "bhubaneswar": "BBI",
+    "puri": "BBI",
+    "visakhapatnam": "VTZ",
+    "vizag": "VTZ",
+    "tirupati": "TIR",
+    "thiruvananthapuram": "TRV",
+    "trivandrum": "TRV",
+    "kovalam": "TRV",
+    "varkala": "TRV",
+    "bhopal": "BHO",
+    "indore": "IDR",
+    "nagpur": "NAG",
+    "patna": "PAT",
+    "ranchi": "IXR",
+    "port blair": "IXZ",
+    "andaman": "IXZ",
+    # International — cities & countries (mapped to primary gateway airport)
+    "canada": "YYZ",
+    "toronto": "YYZ",
+    "vancouver": "YVR",
+    "montreal": "YUL",
+    "calgary": "YYC",
+    "ottawa": "YOW",
+    "edmonton": "YEG",
+    "usa": "JFK",
+    "united states": "JFK",
+    "america": "JFK",
     "new york": "JFK",
+    "los angeles": "LAX",
+    "san francisco": "SFO",
+    "chicago": "ORD",
+    "miami": "MIA",
+    "boston": "BOS",
+    "seattle": "SEA",
+    "las vegas": "LAS",
+    "uk": "LHR",
+    "united kingdom": "LHR",
+    "england": "LHR",
+    "london": "LHR",
+    "manchester": "MAN",
+    "edinburgh": "EDI",
+    "uae": "DXB",
     "dubai": "DXB",
+    "abu dhabi": "AUH",
     "singapore": "SIN",
-    "paris": "CDG",
+    "thailand": "BKK",
     "bangkok": "BKK",
+    "phuket": "HKT",
+    "krabi": "KBV",
+    "indonesia": "DPS",
+    "bali": "DPS",
+    "denpasar": "DPS",
+    "jakarta": "CGK",
+    "japan": "HND",
     "tokyo": "HND",
+    "kyoto": "KIX",
+    "osaka": "KIX",
+    "france": "CDG",
+    "paris": "CDG",
+    "nice": "NCE",
+    "germany": "FRA",
+    "frankfurt": "FRA",
+    "munich": "MUC",
+    "berlin": "BER",
+    "italy": "FCO",
+    "rome": "FCO",
+    "milan": "MXP",
+    "venice": "VCE",
+    "spain": "MAD",
+    "madrid": "MAD",
+    "barcelona": "BCN",
+    "portugal": "LIS",
+    "lisbon": "LIS",
+    "switzerland": "ZRH",
+    "zurich": "ZRH",
+    "geneva": "GVA",
+    "netherlands": "AMS",
+    "amsterdam": "AMS",
+    "australia": "SYD",
+    "sydney": "SYD",
+    "melbourne": "MEL",
+    "maldives": "MLE",
+    "male": "MLE",
+    "nepal": "KTM",
+    "kathmandu": "KTM",
+    "pokhara": "PKR",
+    "sri lanka": "CMB",
+    "colombo": "CMB",
+    "vietnam": "HAN",
+    "hanoi": "HAN",
+    "ho chi minh": "SGN",
+    "turkey": "IST",
+    "istanbul": "IST",
+    "south korea": "ICN",
+    "seoul": "ICN",
+    "malaysia": "KUL",
+    "kuala lumpur": "KUL",
+    "hong kong": "HKG",
+    "egypt": "CAI",
+    "cairo": "CAI",
+    "greece": "ATH",
+    "athens": "ATH",
+    "santorini": "JTR",
+    "new zealand": "AKL",
+    "auckland": "AKL",
 }
 
 
@@ -78,6 +224,11 @@ def resolve_iata_code(raw_location: str) -> str:
     if paren_match:
         return paren_match.group(1).upper()
 
+    # Check comma-separated parts (e.g., "Toronto, Canada" -> "toronto", then "canada")
+    for part in [p.strip().lower() for p in cleaned.split(",") if p.strip()]:
+        if part in _CITY_TO_IATA:
+            return _CITY_TO_IATA[part]
+
     trailing_match = _TRAILING_IATA_RE.search(cleaned)
     if trailing_match and trailing_match.group(1).lower() not in {"via", "and", "the"}:
         token = trailing_match.group(1).upper()
@@ -88,6 +239,58 @@ def resolve_iata_code(raw_location: str) -> str:
         f"Could not resolve a 3-letter IATA airport code from '{cleaned}'. "
         "Include an airport code such as 'Delhi (DEL)'."
     )
+
+
+async def resolve_iata_code_async(raw_location: str) -> str:
+    """Resolve IATA code synchronously first, falling back to LLM lookup for unknown places."""
+    try:
+        return resolve_iata_code(raw_location)
+    except ValueError:
+        from app.services.llm import LLMGateway
+
+        cleaned = " ".join(str(raw_location).strip().split())
+        if not cleaned:
+            raise
+
+        def _parse_iata(raw_text: str) -> str:
+            import json as _json
+
+            text = raw_text.strip()
+            if text.startswith("```"):
+                text = text.strip("`")
+                if text.lower().startswith("json"):
+                    text = text[4:].strip()
+            try:
+                data = _json.loads(text)
+                code = str(data.get("iata") or data.get("code") or "").strip().upper()
+            except Exception:
+                code = text.strip().upper()[:3]
+            if len(code) == 3 and code.isalpha():
+                return code
+            raise ValueError(f"Invalid IATA code '{code}'")
+
+        try:
+            code, _ = await LLMGateway().complete_structured_json(
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Given a city, region, or country name, return the 3-letter IATA code "
+                            'of its primary commercial airport as JSON: {"iata": "XXX"}.'
+                        ),
+                    },
+                    {"role": "user", "content": cleaned},
+                ],
+                parse_and_validate_fn=_parse_iata,
+                temperature=0.0,
+                max_tokens=40,
+            )
+            _CITY_TO_IATA[cleaned.lower()] = code
+            return code
+        except Exception as exc:
+            raise ValueError(
+                f"Could not resolve a 3-letter IATA airport code from '{cleaned}'."
+            ) from exc
 
 
 def _sanitize_message(message: str) -> str:
@@ -167,8 +370,8 @@ class FlightResearchAgent(BaseAgent):
         return None
 
     async def _run(self, state: Mapping[str, Any]) -> Dict[str, Any]:
-        origin_iata = resolve_iata_code(str(state["source"]))
-        destination_iata = resolve_iata_code(str(state["destination"]))
+        origin_iata = await resolve_iata_code_async(str(state["source"]))
+        destination_iata = await resolve_iata_code_async(str(state["destination"]))
         if origin_iata == destination_iata:
             raise ValueError("Origin and destination airport codes must differ.")
 

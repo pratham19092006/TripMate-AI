@@ -3,22 +3,24 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
-  Bookmark,
   Building2,
   CalendarDays,
+  CheckCircle2,
   Clock,
   Compass,
+  CreditCard,
   History,
-  Layers,
   Loader2,
+  Map as MapIcon,
   MapPin,
-  PieChart,
   Plane,
   RefreshCw,
+  Rocket,
   ShieldCheck,
   Sparkles,
   TrainFront,
   User,
+  Users,
   Wallet,
   Zap,
 } from "lucide-react";
@@ -41,7 +43,7 @@ import {
 } from "../utils/dashboardStats";
 import { Badge, type BadgeVariant } from "./ui/Badge";
 import { Button } from "./ui/Button";
-import { Card, StatTile } from "./ui/Card";
+import { Card } from "./ui/Card";
 
 interface TravelDashboardProps {
   activeProfile: UserTravelProfile | null;
@@ -256,18 +258,47 @@ export const TravelDashboard: React.FC<TravelDashboardProps> = ({
     setLocalLoading(false);
   }, [activeProfile, onRefreshRequested]);
 
+  const stats = useMemo(() => computeDashboardTravelStats(trips), [trips]);
+  const nextUpcomingTrip = stats.upcomingTrips[0] ?? null;
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!nextUpcomingTrip) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [nextUpcomingTrip?.request_id, nextUpcomingTrip?.departure_date]);
+
+  const countdown = useMemo(() => {
+    if (!nextUpcomingTrip) return null;
+    const targetMs = new Date(`${nextUpcomingTrip.departure_date}T00:00:00`).getTime();
+    if (!Number.isFinite(targetMs)) return null;
+    const diff = targetMs - nowMs;
+    if (diff <= 0) {
+      return { days: 0, hours: 0, minutes: 0, seconds: 0, isDepartingToday: true };
+    }
+    const totalSeconds = Math.floor(diff / 1000);
+    const days = Math.floor(totalSeconds / 86400);
+    const hours = Math.floor((totalSeconds % 86400) / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    return { days, hours, minutes, seconds, isDepartingToday: false };
+  }, [nextUpcomingTrip, nowMs]);
+
   useEffect(() => {
     if (!activeProfile) return;
     if (sharedTrips !== undefined) {
-      // Auto-load overview once for the newest synced trip when not yet cached
+      // Auto-load overview once for the next upcoming trip (or newest trip) when not yet cached
+      const target = stats.upcomingTrips[0] ?? trips[0];
       if (
-        trips.length > 0 &&
+        target &&
         onLoadLineage &&
         sharedLineageCache &&
-        !sharedLineageCache[trips[0].original_request_id] &&
+        !sharedLineageCache[target.original_request_id] &&
         isInspectingTripId === null
       ) {
-        const target = trips[0];
         onLoadLineage(target.request_id)
           .then((lineage) => {
             setSelectedRootId((prev) => prev ?? lineage.original_request_id);
@@ -304,7 +335,6 @@ export const TravelDashboard: React.FC<TravelDashboardProps> = ({
     loadDashboardData,
   ]);
 
-  const stats = useMemo(() => computeDashboardTravelStats(trips), [trips]);
   const tripOverview = useMemo(
     () => buildInteractiveTripOverview(selectedLineage, selectedVersionId),
     [selectedLineage, selectedVersionId]
@@ -495,80 +525,20 @@ export const TravelDashboard: React.FC<TravelDashboardProps> = ({
             </div>
           )}
         </Card>
-
-        {/* 2. Real Travel Statistics Derived Strictly from Saved Records */}
-        <div className="tm-section" style={{ marginTop: 0, paddingTop: 0, borderTop: "none" }}>
-          <h4 className="tm-sr-only">Travel Statistics Overview</h4>
-
-          <div className="tm-result-meta-grid">
-            <StatTile
-              label="Saved Trips"
-              icon={<Bookmark size={14} />}
-              rightIcon={<CalendarDays size={15} color="#5B46F6" />}
-              progressPercent={stats.totalTrips > 0 ? Math.min(100, stats.totalTrips * 20) : 0}
-              subtitle={
-                stats.totalTrips === 0
-                  ? "Ready for your next adventure!"
-                  : `${stats.completedCount} completed`
-              }
-              value={
-                <span>
-                  {stats.totalTrips}{" "}
-                  <span style={{ fontSize: "0.78rem", fontWeight: 500, color: "var(--color-text-secondary)" }}>
-                    ({stats.upcomingCount} upcoming)
-                  </span>
-                </span>
-              }
-            />
-            <StatTile
-              label="Destinations Planned"
-              icon={<MapPin size={14} />}
-              rightIcon={<Compass size={15} color="#5B46F6" />}
-              progressPercent={
-                stats.uniqueDestinations.length > 0
-                  ? Math.min(100, stats.uniqueDestinations.length * 20)
-                  : 0
-              }
-              value={stats.uniqueDestinations.length}
-            />
-            <StatTile
-              label="Planned Days & Versions"
-              icon={<Clock size={14} />}
-              rightIcon={<Layers size={15} color="#5B46F6" />}
-              progressPercent={
-                stats.totalPlannedDays > 0 ? Math.min(100, stats.totalPlannedDays * 5) : 0
-              }
-              value={`${stats.totalPlannedDays}d · ${stats.totalVersions} v`}
-            />
-            <StatTile
-              label="Planned Budgets"
-              icon={<Wallet size={14} />}
-              rightIcon={<PieChart size={15} color="#5B46F6" />}
-              progressPercent={stats.budgetByCurrency.length > 0 ? 100 : 0}
-              value={
-                stats.budgetByCurrency.length > 0
-                  ? stats.budgetByCurrency
-                      .map((b) => formatMoney(b.totalBudget, b.currency))
-                      .join(" + ")
-                  : `No trips yet · ${activeProfile?.preferred_currency || "INR"}`
-              }
-            />
-          </div>
-        </div>
       </div>
 
       {/* 3. Saved Trips & Personalized Recommendations 2-Column Grid */}
       <div className="tm-results-shell" style={{ marginTop: 22 }}>
         <div className="tm-dashboard-two-col">
-          {/* Left Column: Recent & Upcoming Saved Trips */}
-          <Card>
+          {/* Left Column: Next Upcoming Trip Only with Live Countdown */}
+          <Card className="tm-next-trip-outer">
             <div className="tm-section__header">
-              <h3 className="tm-section__title" style={{ fontSize: "1.1rem" }}>
-                <History size={17} color="#5B46F6" />
-                Recent &amp; Upcoming Trips
+              <h3 className="tm-next-trip-eyebrow">
+                <Clock size={16} color="#5B46F6" />
+                <span>NEXT UPCOMING TRIP</span>
               </h3>
               <Button type="button" variant="outline" size="sm" onClick={onNavigateToSavedTrips}>
-                All Trips
+                View All Trips
                 <ArrowRight size={13} />
               </Button>
             </div>
@@ -582,18 +552,18 @@ export const TravelDashboard: React.FC<TravelDashboardProps> = ({
                   Open Travel Profile
                 </Button>
               </div>
-            ) : stats.recentTrips.length === 0 ? (
+            ) : !nextUpcomingTrip ? (
               <div className="tm-empty-trips-card" data-testid="dashboard-trips-empty">
                 <div>
                   <strong style={{ display: "block", fontSize: "0.95rem", color: "#0f172a" }}>
-                    No saved trips yet.
+                    {trips.length > 0 ? "No upcoming trips scheduled." : "No saved trips yet."}
                   </strong>
                   <p style={{ margin: "4px 0 12px", fontSize: "0.82rem", color: "#64748b" }}>
                     Ready to design your next journey? ({activeProfile.profile_id})
                   </p>
                   <Button type="button" variant="primary" size="sm" onClick={() => onStartNewTrip()}>
                     <Sparkles size={14} />
-                    Plan Your First Trip
+                    {trips.length > 0 ? "Plan Next Trip" : "Plan Your First Trip"}
                   </Button>
                 </div>
                 <div className="tm-empty-trips-card__art" aria-hidden="true">
@@ -601,75 +571,155 @@ export const TravelDashboard: React.FC<TravelDashboardProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="tm-itinerary-list">
-                {stats.recentTrips.slice(0, 4).map((trip) => {
-                  const meta = statusBadgeMeta(trip.status);
-                  const isUpcoming = stats.upcomingTrips.some((u) => u.request_id === trip.request_id);
-                  const isActiveOverview = tripOverview?.originalRequestId === trip.original_request_id;
-                  return (
-                    <div
-                      key={trip.request_id}
-                      className={`tm-item-card ${isActiveOverview ? "is-highlighted" : ""}`}
-                      data-testid={`dashboard-trip-${trip.request_id}`}
-                    >
-                      <div className="tm-item-card__top">
-                        <strong className="tm-item-card__title">
-                          {trip.source} → {trip.destination}
-                        </strong>
-                        <Badge variant={meta.variant}>{meta.label}</Badge>
-                      </div>
+              (() => {
+                const trip = nextUpcomingTrip;
+                const meta = statusBadgeMeta(trip.status);
+                const isActiveOverview = tripOverview?.originalRequestId === trip.original_request_id;
+                const pad2 = (n: number) => String(n).padStart(2, "0");
+                const formatPrettyRange = (dep: string, ret: string) => {
+                  const d1 = new Date(`${dep}T00:00:00`);
+                  const d2 = new Date(`${ret}T00:00:00`);
+                  if (Number.isNaN(d1.getTime()) || Number.isNaN(d2.getTime())) {
+                    return `${dep} – ${ret}`;
+                  }
+                  const left = d1.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+                  const right = d2.toLocaleDateString("en-US", {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                  });
+                  return `${left} – ${right}`;
+                };
+                const openPlan = () => {
+                  if (isActiveOverview && selectedLineage) {
+                    onOpenTripLineage(selectedLineage);
+                  } else {
+                    handleInspectTrip(trip);
+                  }
+                };
+                const staysCount = isActiveOverview ? tripOverview?.hotelsFound ?? null : null;
 
-                      <div className="tm-item-card__badges">
-                        {isUpcoming && <Badge variant="violet">Upcoming</Badge>}
-                        <Badge variant="muted">
-                          {trip.versions_count > 1
-                            ? `v${trip.version} (${trip.versions_count} versions)`
-                            : `v${trip.version}`}
-                        </Badge>
-                        <Badge variant="muted">
-                          {trip.total_budget != null
-                            ? formatMoney(trip.total_budget, trip.currency)
-                            : "No budget cap"}
-                        </Badge>
-                      </div>
+                return (
+                  <div
+                    key={trip.request_id}
+                    className="tm-next-trip-card"
+                    data-testid={`dashboard-trip-${trip.request_id}`}
+                  >
+                    <div className="tm-next-trip-grid">
+                      {/* Left Details */}
+                      <div className="tm-next-trip-left">
+                        <div className="tm-next-trip-route">
+                          <span>{trip.source}</span>
+                          <Plane size={20} color="#5B46F6" className="tm-next-trip-plane" />
+                          <span>{trip.destination}</span>
+                        </div>
 
-                      <div className="tm-item-card__meta">
-                        <CalendarDays size={12} style={{ verticalAlign: "text-bottom", marginRight: 4 }} />
-                        {trip.departure_date} to {trip.return_date} · {trip.trip_duration_days}d
-                      </div>
+                        <div className="tm-next-trip-pills">
+                          <span className="tm-next-pill tm-next-pill--green">
+                            <CheckCircle2 size={13} />
+                            {meta.label}
+                          </span>
+                          <span className="tm-next-pill tm-next-pill--violet">Upcoming</span>
+                          <span className="tm-next-pill tm-next-pill--muted">
+                            {trip.versions_count > 1
+                              ? `v${trip.version} (${trip.versions_count} versions)`
+                              : `v${trip.version}`}
+                          </span>
+                          <span className="tm-next-pill tm-next-pill--dark tabular-nums">
+                            {trip.total_budget != null
+                              ? formatMoney(trip.total_budget, trip.currency)
+                              : "No budget cap"}
+                          </span>
+                        </div>
 
-                      <div className="tm-nl-actions" style={{ marginTop: 4 }}>
-                        {isActiveOverview && selectedLineage ? (
+                        <div className="tm-next-trip-meta tabular-nums">
+                          <span>
+                            <CalendarDays size={14} />
+                            {formatPrettyRange(trip.departure_date, trip.return_date)}
+                          </span>
+                          <span>•</span>
+                          <span>
+                            <Clock size={14} />
+                            {trip.trip_duration_days} Days
+                          </span>
+                          <span>•</span>
+                          <span>
+                            <Users size={14} />
+                            {trip.travelers} Traveler{trip.travelers === 1 ? "" : "s"}
+                          </span>
+                        </div>
+
+                        {trip.summary_text && (
+                          <p className="tm-next-trip-summary">{trip.summary_text}</p>
+                        )}
+
+                        <div className="tm-next-trip-cta-row">
                           <Button
                             type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => onOpenTripLineage(selectedLineage)}
-                          >
-                            Open Full Plan
-                            <ArrowRight size={13} />
-                          </Button>
-                        ) : (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => handleInspectTrip(trip)}
+                            variant="primary"
+                            onClick={openPlan}
                             disabled={isInspectingTripId !== null}
                           >
                             {isInspectingTripId === trip.request_id ? (
-                              <Loader2 size={13} className="tm-spin" />
+                              <Loader2 size={15} className="tm-spin" />
                             ) : (
-                              <ArrowRight size={13} />
+                              <Rocket size={15} />
                             )}
                             Open Full Plan
+                            <ArrowRight size={14} />
                           </Button>
+                        </div>
+                      </div>
+
+                      {/* Right Countdown + Quick Section Pills */}
+                      <div className="tm-next-trip-right">
+                        {countdown && (
+                          <div className="tm-next-countdown-box" data-testid="next-trip-countdown">
+                            <div className="tm-next-countdown-heading">
+                              {countdown.isDepartingToday ? "DEPARTING TODAY" : "DEPARTS IN"}
+                            </div>
+                            {!countdown.isDepartingToday && (
+                              <div className="tm-next-countdown-tiles tabular-nums">
+                                <div className="tm-next-countdown-tile">
+                                  <strong>{pad2(countdown.days)}</strong>
+                                  <span>Days</span>
+                                </div>
+                                <div className="tm-next-countdown-tile">
+                                  <strong>{pad2(countdown.hours)}</strong>
+                                  <span>Hours</span>
+                                </div>
+                                <div className="tm-next-countdown-tile">
+                                  <strong>{pad2(countdown.minutes)}</strong>
+                                  <span>Min</span>
+                                </div>
+                                <div className="tm-next-countdown-tile">
+                                  <strong>{pad2(countdown.seconds)}</strong>
+                                  <span>Sec</span>
+                                </div>
+                              </div>
+                            )}
+                          </div>
                         )}
+
+                        <div className="tm-next-quick-pills">
+                          <button type="button" className="tm-next-quick-btn" onClick={openPlan}>
+                            <MapIcon size={14} />
+                            Itinerary
+                          </button>
+                          <button type="button" className="tm-next-quick-btn" onClick={openPlan}>
+                            <Building2 size={14} />
+                            {staysCount !== null ? `${staysCount} Stays` : "Stays"}
+                          </button>
+                          <button type="button" className="tm-next-quick-btn" onClick={openPlan}>
+                            <CreditCard size={14} />
+                            Budget
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
+                  </div>
+                );
+              })()
             )}
           </Card>
 
@@ -872,26 +922,15 @@ export const TravelDashboard: React.FC<TravelDashboardProps> = ({
               </div>
             )}
 
-            {/* Interactive Summaries Grid: Transport, Stays, Itinerary, Budget */}
+            {/* Interactive Summaries Grid: Stays, Itinerary, Budget */}
             <div className="tm-dashboard-two-col" style={{ marginTop: 18 }}>
-              {/* Transport & Hotels */}
+              {/* Hotels */}
               <div className="tm-dashboard-subcard">
                 <h4 className="tm-section__title" style={{ fontSize: "0.95rem", marginBottom: 10 }}>
-                  <Plane size={15} color="#5B46F6" />
-                  Transport &amp; Accommodation Summary
+                  <Building2 size={15} color="#5B46F6" />
+                  Accommodation Summary
                 </h4>
                 <div className="tm-itinerary-list">
-                  <div className="tm-slot-row">
-                    <div className="tm-item-card__top">
-                      <strong>Transport ({tripOverview.transportOptionsCount} options)</strong>
-                      <Badge variant="muted">{tripOverview.transportStatus}</Badge>
-                    </div>
-                    <span className="tm-item-card__meta">
-                      Flights: {tripOverview.transportFlightsStatus} · Trains:{" "}
-                      {tripOverview.transportTrainsStatus} · Buses: {tripOverview.transportBusesStatus}
-                    </span>
-                  </div>
-
                   <div className="tm-slot-row">
                     <div className="tm-item-card__top">
                       <strong>
@@ -1053,13 +1092,25 @@ export const TravelDashboard: React.FC<TravelDashboardProps> = ({
 
         <footer className="tm-home-footer">
           <div className="tm-home-footer__links">
-            <button type="button" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>Home</button>
-            <button type="button" onClick={onNavigateToExplore}>Explore</button>
-            <button type="button" onClick={() => onStartNewTrip()}>Plan Trip</button>
-            <button type="button" onClick={onNavigateToSavedTrips}>Saved Trips</button>
-            <button type="button" onClick={onNavigateToProfile}>Travel Profile</button>
+            <button type="button" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>
+              Home
+            </button>
+            <button type="button" onClick={() => onStartNewTrip()}>
+              Plan Trip
+            </button>
+            <button type="button" onClick={onNavigateToExplore}>
+              Explore
+            </button>
+            <button type="button" onClick={onNavigateToSavedTrips}>
+              Saved Trips
+            </button>
+            <button type="button" onClick={onNavigateToProfile}>
+              Travel Profile
+            </button>
           </div>
-          <p className="tm-home-footer__copy">© 2026 TripMate AI. All rights reserved.</p>
+          <p className="tm-home-footer__copy">
+            © 2026 TripMate AI. All rights reserved. · Discovery &amp; trip planning assistant
+          </p>
         </footer>
       </div>
     </section>

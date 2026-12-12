@@ -6,6 +6,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from app.agents.models import AgentErrorRecord, AgentExecutionRecord
 from app.agents.registry import AgentRegistry
@@ -964,3 +965,82 @@ async def get_travel_plan_request(
         )
     _enforce_trip_ownership(record, profile_id)
     return record.response
+
+
+class _BuddyChatMessage(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(min_length=1, max_length=2000)
+
+
+class BuddyChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    history: List[_BuddyChatMessage] = Field(default_factory=list, max_length=12)
+    profile_id: Optional[str] = None
+
+
+class BuddyChatResponse(BaseModel):
+    reply: str
+    provider_id: Optional[str] = None
+
+
+class _LLMBuddyReply(BaseModel):
+    reply: str
+
+
+def _parse_buddy_reply(raw_text: str) -> _LLMBuddyReply:
+    import json
+
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`")
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:].strip()
+    try:
+        data = json.loads(cleaned)
+    except Exception:
+        # If the model responded with plain conversational text, accept non-empty prose
+        if cleaned and not cleaned.startswith("{"):
+            return _LLMBuddyReply(reply=cleaned)
+        from app.services.llm import IntentModelOutputError
+
+        raise IntentModelOutputError("Invalid JSON from buddy chat model")
+    if not isinstance(data, dict) or not isinstance(data.get("reply"), str) or not data["reply"].strip():
+        from app.services.llm import IntentModelOutputError
+
+        raise IntentModelOutputError("Missing 'reply' field in buddy chat response")
+    return _LLMBuddyReply(reply=data["reply"].strip())
+
+
+@router.post("/chat", response_model=BuddyChatResponse, status_code=status.HTTP_200_OK)
+async def buddy_general_chat(payload: BuddyChatRequest) -> BuddyChatResponse:
+    """Conversational general travel Q&A backed by LLMGateway (Gemini -> Groq -> OpenRouter)."""
+    from app.services.llm import IntentExtractionError
+
+    system_prompt = (
+        "You are TripMate Buddy, a friendly, concise AI travel assistant. "
+        "Answer general travel questions (how to plan, what to pack, where to visit, best seasons, "
+        "and general indicative cost ranges). Never fabricate live flight/train/hotel quotes or claim "
+        "to have booked tickets. Keep replies helpful, natural, and under 150 words. "
+        'Return JSON with a single key "reply".'
+    )
+    messages = [
+        {"role": "system", "content": system_prompt},
+        *[{"role": m.role, "content": m.content.strip()} for m in payload.history[-6:]],
+        {"role": "user", "content": payload.message.strip()},
+    ]
+    try:
+        parsed, completion = await LLMGateway().complete_structured_json(
+            messages=messages,
+            parse_and_validate_fn=_parse_buddy_reply,
+            temperature=0.4,
+            max_tokens=450,
+        )
+        return BuddyChatResponse(
+            reply=parsed.reply.strip(),
+            provider_id=completion.provider_id,
+        )
+    except IntentExtractionError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="TripMate Buddy is temporarily busy. Please try again in a moment.",
+        )

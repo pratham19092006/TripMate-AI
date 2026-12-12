@@ -399,7 +399,17 @@ class GeminiLLMAdapter(_BaseCloudAdapter):
             "Content-Type": "application/json",
             "x-goog-api-key": self.config.api_key or "",
         }
-        body = await self._post_json(endpoint_url, headers=headers, payload=payload)
+        try:
+            body = await self._post_json(endpoint_url, headers=headers, payload=payload)
+        except LLMUpstreamError as exc:
+            if (
+                "404" in str(exc)
+                and self.config.model_id != "gemini-2.0-flash"
+            ):
+                fallback_url = f"{base}/models/gemini-2.0-flash:generateContent"
+                body = await self._post_json(fallback_url, headers=headers, payload=payload)
+            else:
+                raise
 
         candidates = body.get("candidates")
         if not isinstance(candidates, list) or not candidates:

@@ -36,10 +36,11 @@ from app.services.profile_store import (
     ProfileNotFoundError,
     get_travel_profile_store,
 )
-from app.services.llm.base import IntentExtractionError, IntentModelOutputError
+from app.services.llm.base import IntentExtractionError, IntentModelOutputError, LLMCompletionResult
 from app.services.llm.gateway import LLMGateway
 from app.services.llm.intent_extraction import (
     IntentExtractionService,
+    parse_intent_deterministically,
     parse_intent_json_output,
 )
 from app.services.llm.intent_mapping import map_intent_to_travel_request
@@ -321,12 +322,74 @@ def build_followup_extraction_messages(
     ]
 
 
+_FOLLOWUP_STATUS_ALIASES: Dict[str, str] = {
+    "extracted": "extracted",
+    "provided": "extracted",
+    "confirmed": "extracted",
+    "present": "extracted",
+    "resolved": "extracted",
+    "valid": "extracted",
+    "found": "extracted",
+    "updated": "extracted",
+    "specified": "extracted",
+    "given": "extracted",
+    "unresolved": "unresolved",
+    "ambiguous": "unresolved",
+    "vague": "unresolved",
+    "unclear": "unresolved",
+    "relative": "unresolved",
+    "needs_clarification": "unresolved",
+    "unspecified": "unspecified",
+    "open": "unspecified",
+    "flexible": "unspecified",
+    "not_specified": "unspecified",
+    "missing": "missing",
+    "none": "missing",
+    "null": "missing",
+    "empty": "missing",
+    "absent": "missing",
+    "unknown": "missing",
+    "not_found": "missing",
+    "unavailable": "missing",
+}
+
+
+def _coerce_followup_field_payload(raw_field_val: Any) -> Any:
+    """Normalize minor LLM status/shape variations before strict TravelIntent validation."""
+    if not isinstance(raw_field_val, dict):
+        if raw_field_val is None:
+            return {"status": "missing", "value": None}
+        return {"status": "extracted", "value": raw_field_val}
+
+    coerced = dict(raw_field_val)
+    raw_status = str(coerced.get("status") or "").strip().lower()
+    mapped_status = _FOLLOWUP_STATUS_ALIASES.get(raw_status)
+    if mapped_status is None:
+        mapped_status = "extracted" if coerced.get("value") is not None else "missing"
+    coerced["status"] = mapped_status
+    if mapped_status != "extracted":
+        coerced["value"] = None
+    return coerced
+
+
 def _validate_and_merge_intent_delta(
     current_intent: TravelIntent,
     parsed_delta: Dict[str, Any],
+    target_field: Optional[str] = None,
 ) -> Tuple[TravelIntent, Dict[str, str]]:
     """Validate delta fields via TravelIntent and safely merge without losing unrelated fields."""
     valid_field_names = set(TravelIntent.model_fields.keys())
+    metadata_keys = {"status", "value", "raw_text", "confidence", "notes"}
+
+    if (
+        target_field
+        and target_field in valid_field_names
+        and parsed_delta
+        and not any(k in valid_field_names for k in parsed_delta.keys())
+        and set(parsed_delta.keys()).issubset(metadata_keys)
+    ):
+        parsed_delta = {target_field: parsed_delta}
+
     unknown_keys = [k for k in parsed_delta.keys() if k not in valid_field_names]
     if unknown_keys:
         raise IntentModelOutputError(
@@ -336,8 +399,9 @@ def _validate_and_merge_intent_delta(
 
     validated_updates: Dict[str, Any] = {}
     for field_name, raw_field_val in parsed_delta.items():
+        normalized_field_val = _coerce_followup_field_payload(raw_field_val)
         try:
-            validated_single = TravelIntent.model_validate({field_name: raw_field_val})
+            validated_single = TravelIntent.model_validate({field_name: normalized_field_val})
         except ValidationError as exc:
             first_err = exc.errors()[0] if exc.errors() else {}
             msg = str(first_err.get("msg") or f"Invalid value for '{field_name}'.")
@@ -509,7 +573,8 @@ class ClarificationService:
 
         extraction_service = self._get_extraction_service()
         extracted = await extraction_service.extract_intent(
-            TravelIntentRequest(query=payload.query, reference_date=payload.reference_date)
+            TravelIntentRequest(query=payload.query, reference_date=payload.reference_date),
+            allow_deterministic_fallback=(self._gateway is None),
         )
         if extracted.extracted_intent is None:
             raise IntentModelOutputError(
@@ -626,12 +691,48 @@ class ClarificationService:
             return _validate_and_merge_intent_delta(
                 session.accumulated_intent,
                 parsed_delta,
+                target_field=session.current_question.target_field if session.current_question else None,
             )
 
-        (merged_intent, contradictions), completion = await gateway.complete_structured_json(
-            messages,
-            _parse_and_merge,
-        )
+        try:
+            (merged_intent, contradictions), completion = await gateway.complete_structured_json(
+                messages,
+                _parse_and_merge,
+            )
+        except IntentExtractionError:
+            if self._gateway is not None:
+                raise
+            parsed_fallback = parse_intent_deterministically(
+                payload.answer,
+                reference_date=active_reference_date,
+            )
+            delta_dict: Dict[str, Any] = {}
+            for fname in TravelIntent.model_fields.keys():
+                fval = getattr(parsed_fallback, fname)
+                if fval.status == FieldExtractionStatus.EXTRACTED:
+                    delta_dict[fname] = fval.model_dump(mode="python")
+
+            target_field = session.current_question.target_field if session.current_question else None
+            if target_field and target_field not in delta_dict:
+                ans = payload.answer.strip()
+                if ans:
+                    if target_field in {"source", "destination"}:
+                        delta_dict[target_field] = {"status": "extracted", "value": ans}
+                    elif target_field == "travelers" and ans.isdigit():
+                        delta_dict["travelers"] = {"status": "extracted", "value": int(ans)}
+
+            merged_intent, contradictions = _validate_and_merge_intent_delta(
+                session.accumulated_intent,
+                delta_dict,
+                target_field=target_field,
+            )
+            completion = LLMCompletionResult(
+                provider_id="local_parser",
+                model_id="deterministic_fallback",
+                content="{}",
+                fallback_used=True,
+                attempts=[],
+            )
 
         now = store.now()
         profile = self._resolve_optional_profile(session.profile_id, strict=False)

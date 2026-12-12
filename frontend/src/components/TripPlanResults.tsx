@@ -871,11 +871,41 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
             </Badge>
           </div>
           <h3 className="tm-route-headline">
-            <span className="tm-route-headline__origin">{req.source}</span>
-            <span className="tm-route-headline__arrow" aria-hidden="true">
-              <ArrowRight size={15} />
-            </span>
-            <span className="tm-route-headline__dest">{req.destination}</span>
+            {(() => {
+              const outEndpoints = parseRouteEndpoints(
+                (selectedOutboundOption ?? outboundOptions[0]?.option)?.route,
+                "",
+                ""
+              );
+              const formatPlaceWithCode = (raw: string, code: string) => {
+                const clean = raw.trim();
+                const toTitle = (s: string) =>
+                  s.replace(/\b([a-z])/g, (_, c: string) => c.toUpperCase());
+                const parenMatch = clean.match(/^(.+?)\s*\(([A-Za-z0-9]{2,5})\)$/);
+                if (parenMatch) {
+                  return `${toTitle(parenMatch[1].trim())} (${parenMatch[2].toUpperCase()})`;
+                }
+                const titled = toTitle(clean);
+                const cleanCode = code.trim().toUpperCase();
+                if (/^[A-Z0-9]{2,5}$/.test(cleanCode) && clean.toUpperCase() !== cleanCode) {
+                  return `${titled} (${cleanCode})`;
+                }
+                return titled;
+              };
+              return (
+                <>
+                  <span className="tm-route-headline__origin">
+                    {formatPlaceWithCode(req.source, outEndpoints.originLabel)}
+                  </span>
+                  <span className="tm-route-headline__arrow" aria-hidden="true">
+                    <ArrowRight size={15} />
+                  </span>
+                  <span className="tm-route-headline__dest">
+                    {formatPlaceWithCode(req.destination, outEndpoints.destinationLabel)}
+                  </span>
+                </>
+              );
+            })()}
           </h3>
           <div className="tm-route-meta-row">
             <span className="tm-route-meta-item tabular-nums">
@@ -1419,7 +1449,13 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
               )}
 
               {visibleTransportOptions.length > 0 ? (
-                <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
+                <div
+                  className={`tm-transport-split ${
+                    outboundOptions.length > 0 && returnOptions.length > 0
+                      ? "is-two-col"
+                      : "is-single-col"
+                  }`}
+                >
                   {(
                     [
                       {
@@ -1440,7 +1476,7 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                   )
                     .filter((group) => group.items.length > 0)
                     .map((group) => (
-                      <div key={group.leg}>
+                      <div key={group.leg} className="tm-transport-leg-col">
                         <div className="tm-section__header">
                           <h4 className="tm-section__title">
                             {group.leg === "outbound" ? (
@@ -1452,7 +1488,7 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                           </h4>
                           <Badge variant="muted">{group.items.length} option(s)</Badge>
                         </div>
-                        <div className="tm-item-grid">
+                        <div className="tm-transport-leg-list">
                           {group.items.map(({ option: opt, globalIndex }) => {
                             const fareInfo = computeOptionFare(opt, req.travelers);
                             const kind = dataKindBadge(opt.data_kind, fareInfo.total != null);

@@ -63,6 +63,33 @@ _CITY_TO_RAIL_STATION: Dict[str, str] = {
     "bhopal": "BPL",
     "agra": "AGC",
     "kota": "KOTA",
+    "rishikesh": "RKSH",
+    "haridwar": "HW",
+    "dehradun": "DDN",
+    "shimla": "SML",
+    "chandigarh": "CDG",
+    "manali": "CDG",
+    "jammu": "JAT",
+    "katra": "SVDK",
+    "patna": "PNBE",
+    "indore": "INDB",
+    "nagpur": "NGP",
+    "guwahati": "GHY",
+    "bhubaneswar": "BBS",
+    "puri": "PURI",
+    "mysuru": "MYS",
+    "mysore": "MYS",
+    "coimbatore": "CBE",
+    "madurai": "MDU",
+    "jodhpur": "JU",
+    "jaisalmer": "JSM",
+    "bikaner": "BKN",
+    "ajmer": "AII",
+    "tirupati": "TPTY",
+    "visakhapatnam": "VSKP",
+    "vizag": "VSKP",
+    "thiruvananthapuram": "TVC",
+    "trivandrum": "TVC",
 }
 
 
@@ -75,6 +102,10 @@ def resolve_station_code(raw_location: str) -> str:
     city_key = cleaned.lower()
     if city_key in _CITY_TO_RAIL_STATION:
         return _CITY_TO_RAIL_STATION[city_key]
+
+    for part in [p.strip().lower() for p in cleaned.split(",") if p.strip()]:
+        if part in _CITY_TO_RAIL_STATION:
+            return _CITY_TO_RAIL_STATION[part]
 
     paren_match = _PAREN_CODE_RE.search(cleaned)
     if paren_match:

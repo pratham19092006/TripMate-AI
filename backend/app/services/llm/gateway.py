@@ -40,9 +40,9 @@ T = TypeVar("T")
 
 class LLMGateway:
     """Centralized provider-agnostic gateway enforcing sequential cloud fallback:
-    1. Google Gemini API (primary)
-    2. Groq API (fallback)
-    3. OpenRouter (backup / experimental)
+    1. OpenRouter (primary)
+    2. Google Gemini API (fallback)
+    3. Groq API (backup)
     """
 
     def __init__(
@@ -64,6 +64,10 @@ class LLMGateway:
     def _build_default_adapters(self) -> List[BaseLLMProviderAdapter]:
         configs = resolve_cloud_llm_configs(env_override=self._env_override)
         return [
+            OpenRouterLLMAdapter(
+                configs.openrouter,
+                transport=self._transports.get("openrouter"),
+            ),
             GeminiLLMAdapter(
                 configs.gemini,
                 transport=self._transports.get("gemini"),
@@ -71,10 +75,6 @@ class LLMGateway:
             GroqLLMAdapter(
                 configs.groq,
                 transport=self._transports.get("groq"),
-            ),
-            OpenRouterLLMAdapter(
-                configs.openrouter,
-                transport=self._transports.get("openrouter"),
             ),
         ]
 

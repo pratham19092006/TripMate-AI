@@ -1298,9 +1298,10 @@ class PersonalizedRecommendationService:
             try:
                 geocoded = await adapter.geocode_location(discovery_destination)
             except ProviderError as exc:
-                warnings.append(
-                    f"Destination geocoding failed on '{adapter.provider.provider_id}' ({exc.category.value}): {sanitize_secret_message(str(exc))}"
-                )
+                if exc.category.value != "not_implemented":
+                    warnings.append(
+                        f"Destination geocoding failed on '{adapter.provider.provider_id}' ({exc.category.value}): {sanitize_secret_message(str(exc))}"
+                    )
                 continue
             if geocoded is not None and (geocoded.coordinates is not None or geocoded.place_id):
                 coords = geocoded.coordinates

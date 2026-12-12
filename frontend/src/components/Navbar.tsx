@@ -1,7 +1,6 @@
 import React, { useState } from "react";
 import { Menu, X } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
-import { Button } from "./ui/Button";
 
 export type NavTab = "home" | "plan" | "profile" | "explore" | "saved";
 
@@ -21,15 +20,25 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
   { id: "profile", label: "Travel Profile" },
 ];
 
+function getProfileInitials(profileLabel?: string | null): string {
+  const clean = (profileLabel ?? "").trim();
+  if (!clean || clean.startsWith("prof_")) return "TM";
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  return parts[0].slice(0, 2).toUpperCase();
+}
+
 export const Navbar: React.FC<NavbarProps> = ({
   variant = "solid",
   activeTab,
   onSelectTab,
-  onGetStarted,
   profileLabel = null,
 }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
   const isHero = variant === "hero";
+  const initials = getProfileInitials(profileLabel);
 
   const handleNav = (id: NavTab) => {
     setMobileOpen(false);
@@ -57,21 +66,15 @@ export const Navbar: React.FC<NavbarProps> = ({
         </nav>
 
         <div className="tm-header__actions">
-          {isHero ? (
-            <Button variant="primary" pill onClick={onGetStarted ?? (() => handleNav("plan"))}>
-              Get Started
-            </Button>
-          ) : (
-            <button
-              type="button"
-              className="tm-avatar"
-              onClick={() => handleNav("profile")}
-              title={profileLabel ? `Travel Profile: ${profileLabel}` : "Open Travel Profile"}
-              aria-label="Open Travel Profile"
-            >
-              TM
-            </button>
-          )}
+          <button
+            type="button"
+            className={`tm-avatar ${isHero ? "tm-avatar--hero" : ""}`}
+            onClick={() => handleNav("profile")}
+            title={profileLabel ? `Travel Profile: ${profileLabel}` : "Open Travel Profile"}
+            aria-label="Open Travel Profile"
+          >
+            {initials}
+          </button>
 
           <button
             type="button"
