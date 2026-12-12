@@ -10,12 +10,14 @@ import {
   Loader2,
   MapPin,
   Plane,
+  Plus,
   Route,
   Sparkles,
   TrainFront,
   User,
   Users,
   Wallet,
+  X,
 } from "lucide-react";
 import {
   executeTripModification,
@@ -44,6 +46,7 @@ import { TripPlanResults } from "./TripPlanResults";
 import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
+import { formatPlaceWithCode } from "../utils/journeyOverview";
 
 const DEFAULT_CURRENCIES: CurrencyCode[] = ["INR", "USD", "EUR", "GBP", "AED"];
 
@@ -139,6 +142,8 @@ export const TravelPlanningForm: React.FC<TravelPlanningFormProps> = ({
   const [selectedPreferences, setSelectedPreferences] = useState<string[]>([]);
   const [transportPreference, setTransportPreference] = useState<TransportPreference>("any");
   const [includeHotels, setIncludeHotels] = useState(true);
+  const [mustVisitPlaces, setMustVisitPlaces] = useState<string[]>([]);
+  const [mustVisitInput, setMustVisitInput] = useState("");
   const [dirtyFields, setDirtyFields] = useState<PlannerDraftDirtyMap>({});
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
 
@@ -330,6 +335,24 @@ export const TravelPlanningForm: React.FC<TravelPlanningFormProps> = ({
     setFieldErrors({});
     setIsSubmitting(true);
 
+    const pendingPlaces = mustVisitInput
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const finalMustVisitPlaces = [...mustVisitPlaces];
+    for (const candidate of pendingPlaces) {
+      if (
+        finalMustVisitPlaces.length < 20 &&
+        !finalMustVisitPlaces.some((p) => p.toLowerCase() === candidate.toLowerCase())
+      ) {
+        finalMustVisitPlaces.push(candidate);
+      }
+    }
+    if (pendingPlaces.length > 0) {
+      setMustVisitPlaces(finalMustVisitPlaces);
+      setMustVisitInput("");
+    }
+
     const payload: TravelPlanRequestPayload = {
       source: source.trim(),
       destination: destination.trim(),
@@ -341,6 +364,7 @@ export const TravelPlanningForm: React.FC<TravelPlanningFormProps> = ({
       travel_preferences: selectedPreferences,
       transport_preference: transportPreference,
       include_hotel_recommendations: includeHotels,
+      must_visit_places: finalMustVisitPlaces,
     };
 
     try {
@@ -423,6 +447,8 @@ export const TravelPlanningForm: React.FC<TravelPlanningFormProps> = ({
     setSelectedPreferences(req.travel_preferences);
     setTransportPreference(req.transport_preference);
     setIncludeHotels(req.include_hotel_recommendations);
+    setMustVisitPlaces(req.must_visit_places ?? []);
+    setMustVisitInput("");
     setFieldErrors({});
     setFormBannerError(null);
   };
@@ -951,6 +977,104 @@ export const TravelPlanningForm: React.FC<TravelPlanningFormProps> = ({
                     )}
                   </div>
 
+                  {/* Must-Visit Famous Places (Optional) */}
+                  <div className="tm-field tm-field--full">
+                    <div className="tm-must-visit-header">
+                      <label htmlFor="tm-must-visit" className="tm-must-visit-label">
+                        <MapPin size={15} color="#5B46F6" />
+                        Must-Visit Places (Optional)
+                      </label>
+                      {mustVisitPlaces.length > 0 && (
+                        <span className="tm-must-visit-count">
+                          {mustVisitPlaces.length} added
+                        </span>
+                      )}
+                    </div>
+                    <div className="tm-must-visit-row">
+                      <input
+                        id="tm-must-visit"
+                        type="text"
+                        className="tm-input"
+                        placeholder="e.g., Hawa Mahal, Amber Fort (press Enter or Add)"
+                        value={mustVisitInput}
+                        onChange={(e) => setMustVisitInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            const items = mustVisitInput
+                              .split(",")
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            if (items.length === 0) return;
+                            setMustVisitPlaces((prev) => {
+                              const next = [...prev];
+                              for (const item of items) {
+                                if (
+                                  next.length < 20 &&
+                                  !next.some((p) => p.toLowerCase() === item.toLowerCase())
+                                ) {
+                                  next.push(item);
+                                }
+                              }
+                              return next;
+                            });
+                            setMustVisitInput("");
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="tm-must-visit-add-btn"
+                        onClick={() => {
+                          const items = mustVisitInput
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          if (items.length === 0) return;
+                          setMustVisitPlaces((prev) => {
+                            const next = [...prev];
+                            for (const item of items) {
+                              if (
+                                next.length < 20 &&
+                                !next.some((p) => p.toLowerCase() === item.toLowerCase())
+                              ) {
+                                next.push(item);
+                              }
+                            }
+                            return next;
+                          });
+                          setMustVisitInput("");
+                        }}
+                      >
+                        <Plus size={15} />
+                        Add
+                      </button>
+                    </div>
+                    {mustVisitPlaces.length > 0 && (
+                      <div className="tm-must-visit-chips" role="list" aria-label="Must-visit places">
+                        {mustVisitPlaces.map((place) => (
+                          <span key={place} role="listitem" className="tm-must-visit-chip">
+                            <MapPin size={12} color="#5B46F6" />
+                            <span>{place}</span>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${place}`}
+                              className="tm-must-visit-chip-remove"
+                              onClick={() =>
+                                setMustVisitPlaces((prev) => prev.filter((p) => p !== place))
+                              }
+                            >
+                              <X size={12} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <span className="tm-note-text" style={{ marginTop: 6 }}>
+                      Add any famous landmarks or custom spots you want covered — we&apos;ll schedule them into your day-wise itinerary.
+                    </span>
+                  </div>
+
                   {/* Hotel Recommendation Toggle */}
                   <div className="tm-field tm-field--full">
                     <label className="tm-stay-toggle-card" htmlFor="tm-hotels">
@@ -998,9 +1122,9 @@ export const TravelPlanningForm: React.FC<TravelPlanningFormProps> = ({
                 <div className="tm-summary-preview-card__head">
                   <span className="tm-summary-preview-card__eyebrow">Live Trip Blueprint</span>
                   <div className="tm-summary-preview-card__route">
-                    <span>{source.trim() || "Origin"}</span>
+                    <span>{source.trim() ? formatPlaceWithCode(source) : "Origin"}</span>
                     <ArrowRight size={16} />
-                    <span>{destination.trim() || "Destination"}</span>
+                    <span>{destination.trim() ? formatPlaceWithCode(destination) : "Destination"}</span>
                   </div>
                 </div>
 
@@ -1037,6 +1161,7 @@ export const TravelPlanningForm: React.FC<TravelPlanningFormProps> = ({
                       {selectedPreferences.length > 0
                         ? `${selectedPreferences.length} vibe(s)`
                         : "Auto highlights"}
+                      {mustVisitPlaces.length > 0 ? ` • ${mustVisitPlaces.length} must-visit` : ""}
                     </span>
                   </div>
                 </div>

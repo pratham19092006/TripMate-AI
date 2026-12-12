@@ -421,6 +421,21 @@ def _validate_and_merge_intent_delta(
         ):
             validated_updates[field_name] = extracted_field.model_dump(mode="python")
 
+    if (
+        target_field in {"return_date", "departure_date"}
+        and "return_date" in validated_updates
+        and validated_updates["return_date"].get("status") == "extracted"
+        and current_intent.trip_duration_days.status == FieldExtractionStatus.EXTRACTED
+        and "trip_duration_days" not in validated_updates
+    ):
+        validated_updates["trip_duration_days"] = {
+            "status": "missing",
+            "value": None,
+            "raw_text": None,
+            "confidence": None,
+            "notes": None,
+        }
+
     if not validated_updates:
         return current_intent, {}
 

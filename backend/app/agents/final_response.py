@@ -244,6 +244,7 @@ class FinalResponseAgent(BaseAgent):
             travel_preferences=[str(p) for p in (state.get("travel_preferences") or [])],
             transport_preference=str(state.get("transport_preference") or "any"),
             include_hotel_recommendations=bool(state.get("include_hotel_recommendations", True)),
+            must_visit_places=[str(p) for p in (state.get("must_visit_places") or [])],
             highlights=highlights,
         )
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowRight, Bot, Loader2, MessageCircle, Send, Sparkles, X } from "lucide-react";
+import { ArrowRight, Loader2, MessageCircle, Send, Sparkles, X } from "lucide-react";
 import {
   previewTravelIntent,
   replyClarificationSession,
@@ -14,8 +14,138 @@ import type {
   TravelPlanResponse,
   UserTravelProfile,
 } from "../types/trip";
+import { formatPlaceWithCode } from "../utils/journeyOverview";
 
 export type BuddyMode = "general" | "agent";
+
+const TripMateMascot: React.FC<{ size?: number; animated?: boolean }> = ({
+  size = 64,
+  animated = true,
+}) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="-8 -16 136 148"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={animated ? "tm-mascot-svg is-animated" : "tm-mascot-svg"}
+    style={{ overflow: "visible" }}
+    aria-hidden="true"
+  >
+    <defs>
+      <radialGradient id="tmMascotGlow" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stopColor="#d8b4fe" stopOpacity="1" />
+        <stop offset="55%" stopColor="#a855f7" stopOpacity="0.9" />
+        <stop offset="100%" stopColor="#7c3aed" stopOpacity="0" />
+      </radialGradient>
+      <linearGradient id="tmHelmetWhite" x1="25" y1="22" x2="95" y2="90" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#ffffff" />
+        <stop offset="60%" stopColor="#eef2ff" />
+        <stop offset="100%" stopColor="#cbd5e1" />
+      </linearGradient>
+      <linearGradient id="tmVioletGrad" x1="30" y1="24" x2="90" y2="100" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#a78bfa" />
+        <stop offset="55%" stopColor="#7c3aed" />
+        <stop offset="100%" stopColor="#5b21b6" />
+      </linearGradient>
+      <linearGradient id="tmVisorGrad" x1="35" y1="42" x2="85" y2="76" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#1e293b" />
+        <stop offset="50%" stopColor="#0f172a" />
+        <stop offset="100%" stopColor="#020617" />
+      </linearGradient>
+      <radialGradient id="tmCyanOrb" cx="45%" cy="35%" r="55%">
+        <stop offset="0%" stopColor="#e0f2fe" />
+        <stop offset="50%" stopColor="#38bdf8" />
+        <stop offset="100%" stopColor="#0284c7" />
+      </radialGradient>
+    </defs>
+
+    {/* Ground Shadow */}
+    <ellipse cx="60" cy="121" rx="22" ry="4" fill="rgba(15, 23, 42, 0.16)" className="tm-mascot-shadow" />
+
+    <g className="tm-mascot-body-group">
+      {/* Backpack */}
+      <rect x="75" y="76" width="16" height="24" rx="6" fill="url(#tmVioletGrad)" stroke="#4c1d95" strokeWidth="1.2" />
+
+      {/* Waving Left Arm */}
+      <g className="tm-mascot-arm-wave">
+        <path
+          d="M36 84 C24 81 18 71 15 62"
+          stroke="#cbd5e1"
+          strokeWidth="8.5"
+          strokeLinecap="round"
+        />
+        <path
+          d="M36 84 C24 81 18 71 15 62"
+          stroke="#ffffff"
+          strokeWidth="5"
+          strokeLinecap="round"
+        />
+        <circle cx="14" cy="59" r="6" fill="url(#tmVioletGrad)" />
+        <path d="M10 54 L8 49 M14 53 L14 47 M18 55 L21 50" stroke="#e2e8f0" strokeWidth="2.5" strokeLinecap="round" />
+      </g>
+
+      {/* Right Arm */}
+      <path d="M84 84 C93 87 96 96 96 102" stroke="#cbd5e1" strokeWidth="8" strokeLinecap="round" />
+      <path d="M84 84 C93 87 96 96 96 102" stroke="#ffffff" strokeWidth="4.5" strokeLinecap="round" />
+      <circle cx="96" cy="105" r="5.5" fill="url(#tmVioletGrad)" />
+
+      {/* Torso */}
+      <path
+        d="M38 78 C38 74 82 74 82 78 C84 96 76 112 60 112 C44 112 36 96 38 78 Z"
+        fill="url(#tmHelmetWhite)"
+        stroke="#cbd5e1"
+        strokeWidth="1.2"
+      />
+      <path
+        d="M38 78 C38 73 82 73 82 78 C82 85 73 90 60 90 C47 90 38 85 38 78 Z"
+        fill="url(#tmVioletGrad)"
+      />
+      {/* Chest Glowing Orb */}
+      <circle cx="60" cy="95" r="8" fill="#6d28d9" />
+      <circle cx="60" cy="95" r="6" fill="url(#tmCyanOrb)" />
+
+      {/* Neck */}
+      <rect x="52" y="70" width="16" height="7" rx="3" fill="#475569" />
+
+      {/* Antenna */}
+      <g className="tm-mascot-antenna">
+        <circle cx="60" cy="13" r="10" fill="url(#tmMascotGlow)" />
+        <line x1="60" y1="26" x2="60" y2="14" stroke="#94a3b8" strokeWidth="3" strokeLinecap="round" />
+        <circle cx="60" cy="13" r="4.8" fill="#d946ef" stroke="#f5d0fe" strokeWidth="1" />
+      </g>
+
+      {/* Ear Pads */}
+      <rect x="23" y="45" width="9" height="22" rx="4.5" fill="url(#tmVioletGrad)" />
+      <rect x="88" y="45" width="9" height="22" rx="4.5" fill="url(#tmVioletGrad)" />
+      <line x1="25.5" y1="50" x2="25.5" y2="62" stroke="#38bdf8" strokeWidth="1.8" strokeLinecap="round" />
+      <line x1="94.5" y1="50" x2="94.5" y2="62" stroke="#38bdf8" strokeWidth="1.8" strokeLinecap="round" />
+
+      {/* Head Shell */}
+      <rect
+        x="28"
+        y="27"
+        width="64"
+        height="48"
+        rx="23"
+        fill="url(#tmHelmetWhite)"
+        stroke="#cbd5e1"
+        strokeWidth="1.2"
+      />
+      {/* Forehead Violet Cap */}
+      <path d="M43 27 C50 24 70 24 77 27 C75 34 69 36 60 36 C51 36 45 34 43 27 Z" fill="url(#tmVioletGrad)" />
+
+      {/* Dark Glass Visor */}
+      <rect x="34" y="37" width="52" height="33" rx="15" fill="url(#tmVisorGrad)" stroke="#334155" strokeWidth="1.2" />
+      <path d="M40 42 C48 39 72 39 80 42" stroke="rgba(255,255,255,0.22)" strokeWidth="2" strokeLinecap="round" />
+
+      {/* Happy Cyan Eyes & Smile */}
+      <path d="M43 52 Q48 45 53 52" stroke="#38bdf8" strokeWidth="3.6" strokeLinecap="round" fill="none" />
+      <path d="M67 52 Q72 45 77 52" stroke="#38bdf8" strokeWidth="3.6" strokeLinecap="round" fill="none" />
+      <path d="M53 59 Q60 66 67 59" stroke="#38bdf8" strokeWidth="3.6" strokeLinecap="round" fill="none" />
+    </g>
+  </svg>
+);
 
 interface ChatMessage {
   id: string;
@@ -106,7 +236,7 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
       role: "assistant",
       content:
         `I have your trip details ready:\n` +
-        `• Route: ${travelRequest.source} → ${travelRequest.destination}\n` +
+        `• Route: ${formatPlaceWithCode(travelRequest.source)} → ${formatPlaceWithCode(travelRequest.destination)}\n` +
         `• Dates: ${travelRequest.departure_date}${travelRequest.return_date ? ` to ${travelRequest.return_date}` : ""}\n` +
         `• Travelers: ${travelRequest.travelers}\n` +
         `• Budget: ${budgetText}\n` +
@@ -205,7 +335,33 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
           content: res.reply,
         });
       } else {
-        if (pendingTravelRequest) {
+        const looksLikeFullTripRequest =
+          /\bfrom\s+[a-z].+\bto\s+[a-z]/i.test(text) ||
+          /\b(plan|planning)\s+(a\s+|my\s+)?trip\b/i.test(text);
+        const looksLikeGeneralOffTopic =
+          !looksLikeFullTripRequest &&
+          !/\b(trip|travel|flight|train|bus|hotel|stay|budget|day|days|date|dates|goa|delhi|mumbai|nepal|canada|jaipur|manali|bali|traveler|traveller|people|adults?|solo|couple|save|confirm|yes|ok|okay)\b/i.test(
+            text
+          ) &&
+          (/\b(hi|hello|hey|how to|what is|why|who|recipe|maggie|maggi)\b/i.test(text) ||
+            text.endsWith("?"));
+
+        if (looksLikeGeneralOffTopic && (!clarificationSession || clarificationSession.ready)) {
+          const history = agentMessages.slice(-4).map((m) => ({
+            role: m.role,
+            content: m.content,
+          }));
+          const res = await sendBuddyChatMessage({
+            message: text,
+            history,
+            profile_id: activeProfile?.profile_id ?? null,
+          });
+          appendMsg("agent", {
+            id: `a-gen-${Date.now()}`,
+            role: "assistant",
+            content: `${res.reply}\n\nWhenever you’re ready to plan a trip, just share your origin, destination, and dates!`,
+          });
+        } else if (pendingTravelRequest) {
           if (isSaveConfirmation(text)) {
             await generateFromRequest(pendingTravelRequest);
           } else {
@@ -222,7 +378,7 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
             });
             await handleSessionUpdate(updated);
           }
-        } else if (clarificationSession && !clarificationSession.ready) {
+        } else if (clarificationSession && !clarificationSession.ready && !looksLikeFullTripRequest) {
           const updated = await replyClarificationSession(clarificationSession.session_id, {
             answer: text,
           });
@@ -266,7 +422,7 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
           <div className="tm-buddy-header">
             <div className="tm-buddy-header__title">
               <span className="tm-buddy-avatar">
-                <Bot size={16} />
+                <TripMateMascot size={28} animated={false} />
               </span>
               <div>
                 <strong>TripMate Buddy</strong>
@@ -423,7 +579,7 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
 
       <button
         type="button"
-        className="tm-buddy-fab"
+        className={`tm-buddy-fab ${isOpen ? "is-open" : ""}`}
         onClick={() => {
           if (isOpen) {
             handleRequestClose();
@@ -432,9 +588,18 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
           }
         }}
         aria-label={isOpen ? "Minimize TripMate Buddy" : "Open TripMate Buddy"}
+        title="TripMate Buddy"
       >
-        {isOpen ? <X size={20} /> : <MessageCircle size={20} />}
-        <span>TripMate Buddy</span>
+        {isOpen ? (
+          <>
+            <X size={18} />
+            <span>Close Buddy</span>
+          </>
+        ) : (
+          <span className="tm-buddy-mascot-wrap">
+            <TripMateMascot size={108} animated />
+          </span>
+        )}
       </button>
     </div>
   );

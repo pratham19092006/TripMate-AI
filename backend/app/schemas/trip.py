@@ -86,6 +86,36 @@ class TravelPlanRequest(BaseModel):
         default=True,
         description="Whether to include hotel recommendations in the plan.",
     )
+    must_visit_places: List[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Optional list of user-requested famous or must-visit places to include in the itinerary.",
+    )
+
+    @field_validator("must_visit_places", mode="before")
+    @classmethod
+    def _clean_must_visit_places(cls, value: object) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            raw_items = [part.strip() for part in value.split(",")]
+        elif isinstance(value, (list, tuple, set)):
+            raw_items = [str(item).strip() for item in value if item is not None]
+        else:
+            return []
+        seen: set[str] = set()
+        cleaned: List[str] = []
+        for item in raw_items:
+            if not item:
+                continue
+            key = item.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            cleaned.append(item[:120])
+            if len(cleaned) >= 20:
+                break
+        return cleaned
 
     @field_validator("source", "destination", mode="before")
     @classmethod

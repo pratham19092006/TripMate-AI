@@ -436,6 +436,7 @@ class ItineraryAgent(BaseAgent):
         transport_note: Optional[str],
         accommodation_name: Optional[str],
         weather_by_date: Mapping[str, str],
+        must_visit_places: Sequence[str] = (),
     ) -> Tuple[Optional[_LLMItineraryResponse], Optional[str], Optional[str]]:
         """Invoke LLMGateway cleanly for day-wise general suggestions; return (plan, provider_id, warning)."""
         if self._llm_gateway is None:
@@ -455,6 +456,11 @@ class ItineraryAgent(BaseAgent):
         if weather_by_date:
             weather_preview = "; ".join(f"{k}: {v}" for k, v in list(weather_by_date.items())[:5])
             context_lines.append(f"Forecast summary: {weather_preview}")
+        if must_visit_places:
+            context_lines.append(
+                "Must-visit places requested by traveler (include all across the trip days): "
+                + ", ".join(must_visit_places)
+            )
 
         messages = [
             {
@@ -622,6 +628,11 @@ class ItineraryAgent(BaseAgent):
                 warnings.append("Weather forecast unavailable; daily weather summaries are omitted.")
 
         transport_note = self._build_transport_note(state)
+        must_visit_places = [
+            str(p).strip()
+            for p in (state.get("must_visit_places") or [])
+            if str(p).strip()
+        ]
 
         # Check routing adapter configuration safely before requesting distance matrices
         routing_configured = True
@@ -656,6 +667,7 @@ class ItineraryAgent(BaseAgent):
                 transport_note=transport_note,
                 accommodation_name=accommodation_name,
                 weather_by_date=weather_by_date,
+                must_visit_places=must_visit_places,
             )
             if llm_source and llm_source not in data_sources:
                 data_sources.append(llm_source)
@@ -872,6 +884,14 @@ class ItineraryAgent(BaseAgent):
                 )
             )
 
+        if must_visit_places:
+            self._inject_must_visit_places(
+                days=days,
+                must_visit_places=must_visit_places,
+                destination_name=destination_name,
+                highlights=highlights,
+            )
+
         self._validate_itinerary(days, departure_dt, duration_days, seen_place_ids)
 
         generation_status = "partial_failure" if provider_errors else "completed"
@@ -896,6 +916,95 @@ class ItineraryAgent(BaseAgent):
             provider_errors=provider_errors,
         )
         return {"itinerary_plan": plan_state.model_dump(mode="json")}
+
+    def _inject_must_visit_places(
+        self,
+        *,
+        days: List[ItineraryDayItem],
+        must_visit_places: Sequence[str],
+        destination_name: str,
+        highlights: List[str],
+    ) -> None:
+        """Guarantee every traveler-requested must-visit place appears in the day-wise schedule."""
+        if not days or not must_visit_places:
+            return
+
+        candidate_slots = [
+            ("14:00", "15:15", 75),
+            ("15:30", "16:45", 75),
+            ("17:00", "18:15", 75),
+            ("11:30", "12:30", 60),
+            ("08:00", "09:00", 60),
+            ("20:15", "21:15", 60),
+        ]
+
+        def _find_free_slot(items: Sequence[ItineraryActivityItem]) -> Tuple[str, str, int]:
+            intervals = sorted(
+                (_hhmm_to_minutes(it.start_time), _hhmm_to_minutes(it.end_time))
+                for it in items
+            )
+            for s_str, e_str, dur in candidate_slots:
+                s_min = _hhmm_to_minutes(s_str)
+                e_min = _hhmm_to_minutes(e_str)
+                if all(e_min <= i_start or s_min >= i_end for i_start, i_end in intervals):
+                    return s_str, e_str, dur
+            # Fallback: scan 15-min increments between 07:00 and 22:00 for any 45-min gap
+            for start_m in range(7 * 60, 21 * 60 + 16, 15):
+                end_m = start_m + 45
+                if all(end_m <= i_start or start_m >= i_end for i_start, i_end in intervals):
+                    return f"{start_m // 60:02d}:{start_m % 60:02d}", f"{end_m // 60:02d}:{end_m % 60:02d}", 45
+            return "20:15", "21:00", 45
+
+        existing_titles = [
+            item.title.strip().lower()
+            for day in days
+            for item in day.items
+            if item.title.strip()
+        ]
+
+        insert_cursor = 0
+        for place in must_visit_places:
+            place_lower = place.lower()
+            already_covered = any(
+                place_lower in title or (len(title) >= 3 and title in place_lower)
+                for title in existing_titles
+            )
+            if already_covered:
+                if place not in highlights and len(highlights) < 5:
+                    highlights.append(place)
+                continue
+
+            # Balance across days: pick the day with fewest attractions, breaking ties round-robin.
+            day_indices = list(range(len(days)))
+            rotated = day_indices[insert_cursor % len(days) :] + day_indices[: insert_cursor % len(days)]
+            target_idx = min(
+                rotated,
+                key=lambda i: sum(1 for it in days[i].items if it.category == "attraction"),
+            )
+            insert_cursor += 1
+            target_day = days[target_idx]
+
+            slot_start, slot_end, slot_dur = _find_free_slot(target_day.items)
+
+            target_day.items.append(
+                ItineraryActivityItem(
+                    title=place,
+                    category="attraction",
+                    description=f"Traveler-requested must-visit stop in {destination_name}: {place}.",
+                    start_time=slot_start,
+                    end_time=slot_end,
+                    duration_minutes=slot_dur,
+                    location_name=place,
+                    source_provider="user_custom",
+                    is_confirmed=False,
+                    data_source_note="Traveler-requested must-visit place.",
+                )
+            )
+            target_day.items.sort(key=lambda item: _hhmm_to_minutes(item.start_time))
+            target_day.activities = [item.title for item in target_day.items]
+            existing_titles.append(place_lower)
+            if place not in highlights and len(highlights) < 5:
+                highlights.append(place)
 
     def _build_transport_note(self, state: Mapping[str, Any]) -> Optional[str]:
         parts: List[str] = []

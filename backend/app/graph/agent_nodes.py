@@ -80,6 +80,7 @@ _PROTECTED_STATE_KEYS = frozenset(
         "travel_preferences",
         "transport_preference",
         "include_hotel_recommendations",
+        "must_visit_places",
         "agent_statuses",
         "errors",
         "warnings",

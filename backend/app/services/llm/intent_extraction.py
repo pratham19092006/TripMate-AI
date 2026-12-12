@@ -75,7 +75,9 @@ def build_intent_extraction_messages(
         '- "missing": Required trip field not mentioned (use for omitted source, destination, '
         "departure_date, return_date, trip_duration_days, travelers). `value` MUST be null.\n"
         '- "unspecified": Optional field or budget/preference not stated or left open (e.g. '
-        "unmentioned budget, transport, hotels, activities, constraints). `value` MUST be null.\n\n"
+        "unmentioned budget, transport, hotels, activities, constraints). `value` MUST be null.\n"
+        "- NEVER compute or guess `trip_duration_days` by subtracting `departure_date` from `return_date`. "
+        "Only mark `trip_duration_days` as 'extracted' if the user explicitly states a day count (e.g. '5 days' or '5-day'). Otherwise set it to 'missing'.\n\n"
         "Allowed top-level keys (no extra keys):\n"
         "- source (string: origin city or airport)\n"
         "- destination (string: destination city or airport)\n"
@@ -432,6 +434,21 @@ class IntentExtractionService:
                 content="{}",
                 fallback_used=True,
                 attempts=[],
+            )
+
+        # Guard against LLMs hallucinating trip_duration_days by subtracting dates (e.g. 28-23=5)
+        if (
+            intent.departure_date.status == FieldExtractionStatus.EXTRACTED
+            and intent.return_date.status == FieldExtractionStatus.EXTRACTED
+            and intent.trip_duration_days.status == FieldExtractionStatus.EXTRACTED
+            and not re.search(r"\b\d{1,2}\s*-?\s*(?:days?|nights?)\b", payload.query, re.IGNORECASE)
+        ):
+            intent = intent.model_copy(
+                update={
+                    "trip_duration_days": intent.trip_duration_days.model_copy(
+                        update={"status": FieldExtractionStatus.MISSING, "value": None, "raw_text": None}
+                    )
+                }
             )
 
         (

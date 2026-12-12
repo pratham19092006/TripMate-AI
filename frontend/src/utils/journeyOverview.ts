@@ -400,3 +400,86 @@ export function formatDurationCompact(minutes?: number | null): string | null {
   if (hrs > 0) return `${hrs}h`;
   return `${mins}m`;
 }
+
+const PLACE_TO_DEFAULT_CODE: Record<string, string> = {
+  delhi: "DEL",
+  "new delhi": "DEL",
+  mumbai: "BOM",
+  bombay: "BOM",
+  goa: "GOI",
+  bengaluru: "BLR",
+  bangalore: "BLR",
+  chennai: "MAA",
+  kolkata: "CCU",
+  hyderabad: "HYD",
+  jaipur: "JAI",
+  kochi: "COK",
+  pune: "PNQ",
+  ahmedabad: "AMD",
+  varanasi: "VNS",
+  udaipur: "UDR",
+  amritsar: "ATQ",
+  lucknow: "LKO",
+  srinagar: "SXR",
+  leh: "IXL",
+  ladakh: "IXL",
+  manali: "KUU",
+  shimla: "SLV",
+  rishikesh: "DED",
+  dehradun: "DED",
+  darjeeling: "IXB",
+  gangtok: "IXB",
+  canada: "YYZ",
+  toronto: "YYZ",
+  vancouver: "YVR",
+  montreal: "YUL",
+  nepal: "KTM",
+  kathmandu: "KTM",
+  uk: "LHR",
+  london: "LHR",
+  usa: "JFK",
+  "new york": "JFK",
+  dubai: "DXB",
+  uae: "DXB",
+  singapore: "SIN",
+  paris: "CDG",
+  france: "CDG",
+  bangkok: "BKK",
+  thailand: "BKK",
+  bali: "DPS",
+  indonesia: "DPS",
+  tokyo: "HND",
+  japan: "HND",
+  kyoto: "KIX",
+  lisbon: "LIS",
+  portugal: "LIS",
+  zurich: "ZRH",
+  switzerland: "ZRH",
+  maldives: "MLE",
+  "sri lanka": "CMB",
+  colombo: "CMB",
+  australia: "SYD",
+  sydney: "SYD",
+};
+
+/** Format a raw place string in Title Case and append a resolved airport/station code if available. */
+export function formatPlaceWithCode(raw: string, code?: string | null): string {
+  const clean = raw.trim();
+  if (!clean) return "";
+  const toTitle = (s: string) => s.replace(/\b([a-z])/g, (_, c: string) => c.toUpperCase());
+  const parenMatch = clean.match(/^(.+?)\s*\(([A-Za-z0-9]{2,5})\)$/);
+  if (parenMatch) {
+    return `${toTitle(parenMatch[1].trim())} (${parenMatch[2].toUpperCase()})`;
+  }
+  const titled = toTitle(clean);
+  const explicitCode = (code ?? "").trim().toUpperCase();
+  const mappedCode =
+    PLACE_TO_DEFAULT_CODE[clean.toLowerCase()] ??
+    PLACE_TO_DEFAULT_CODE[clean.split(",")[0].trim().toLowerCase()] ??
+    "";
+  const resolvedCode = /^[A-Z0-9]{2,5}$/.test(explicitCode) ? explicitCode : mappedCode;
+  if (resolvedCode && clean.toUpperCase() !== resolvedCode) {
+    return `${titled} (${resolvedCode})`;
+  }
+  return titled;
+}

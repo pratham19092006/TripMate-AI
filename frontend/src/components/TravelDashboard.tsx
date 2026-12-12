@@ -41,6 +41,7 @@ import {
   buildInteractiveTripOverview,
   computeDashboardTravelStats,
 } from "../utils/dashboardStats";
+import { formatPlaceWithCode, parseRouteEndpoints } from "../utils/journeyOverview";
 import { Badge, type BadgeVariant } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
@@ -598,6 +599,12 @@ export const TravelDashboard: React.FC<TravelDashboardProps> = ({
                   }
                 };
                 const staysCount = isActiveOverview ? tripOverview?.hotelsFound ?? null : null;
+                const activeVer = isActiveOverview
+                  ? selectedLineage?.versions.find((v) => v.request_id === tripOverview?.requestId) ??
+                    selectedLineage?.versions[selectedLineage.versions.length - 1]
+                  : null;
+                const firstOutRoute = activeVer?.final_response?.transport?.options?.[0]?.route;
+                const outEndpoints = parseRouteEndpoints(firstOutRoute, "", "");
 
                 return (
                   <div
@@ -609,9 +616,9 @@ export const TravelDashboard: React.FC<TravelDashboardProps> = ({
                       {/* Left Details */}
                       <div className="tm-next-trip-left">
                         <div className="tm-next-trip-route">
-                          <span>{trip.source}</span>
+                          <span>{formatPlaceWithCode(trip.source, outEndpoints.originLabel)}</span>
                           <Plane size={20} color="#5B46F6" className="tm-next-trip-plane" />
-                          <span>{trip.destination}</span>
+                          <span>{formatPlaceWithCode(trip.destination, outEndpoints.destinationLabel)}</span>
                         </div>
 
                         <div className="tm-next-trip-pills">
@@ -829,11 +836,29 @@ export const TravelDashboard: React.FC<TravelDashboardProps> = ({
                   </Badge>
                 </div>
                 <h3 className="tm-route-headline" style={{ fontSize: "1.3rem" }}>
-                  <span className="tm-route-headline__origin">{tripOverview.source}</span>
-                  <span className="tm-route-headline__arrow" aria-hidden="true">
-                    <ArrowRight size={14} />
-                  </span>
-                  <span className="tm-route-headline__dest">{tripOverview.destination}</span>
+                  {(() => {
+                    const activeVer =
+                      selectedLineage?.versions.find((v) => v.request_id === tripOverview.requestId) ??
+                      selectedLineage?.versions[selectedLineage.versions.length - 1];
+                    const endpoints = parseRouteEndpoints(
+                      activeVer?.final_response?.transport?.options?.[0]?.route,
+                      "",
+                      ""
+                    );
+                    return (
+                      <>
+                        <span className="tm-route-headline__origin">
+                          {formatPlaceWithCode(tripOverview.source, endpoints.originLabel)}
+                        </span>
+                        <span className="tm-route-headline__arrow" aria-hidden="true">
+                          <ArrowRight size={14} />
+                        </span>
+                        <span className="tm-route-headline__dest">
+                          {formatPlaceWithCode(tripOverview.destination, endpoints.destinationLabel)}
+                        </span>
+                      </>
+                    );
+                  })()}
                 </h3>
                 <p className="tm-route-meta-row" style={{ marginTop: 4 }}>
                   <span className="tm-route-meta-item tabular-nums">

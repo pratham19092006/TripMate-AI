@@ -36,6 +36,7 @@ export interface TravelPlanRequestPayload {
   travel_preferences: string[];
   transport_preference: TransportPreference;
   include_hotel_recommendations: boolean;
+  must_visit_places?: string[];
 }
 
 export interface WorkflowStepStatus {
@@ -95,6 +96,7 @@ export interface TripOverviewSummary {
   travel_preferences: string[];
   transport_preference: string;
   include_hotel_recommendations: boolean;
+  must_visit_places?: string[];
   highlights: string[];
 }
 

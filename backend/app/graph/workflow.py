@@ -226,6 +226,7 @@ def build_initial_state_from_request(payload: TravelPlanRequest) -> TripState:
         "travel_preferences": [pref.value for pref in payload.travel_preferences],
         "transport_preference": payload.transport_preference.value,
         "include_hotel_recommendations": payload.include_hotel_recommendations,
+        "must_visit_places": list(payload.must_visit_places),
     }
 
 

@@ -48,6 +48,7 @@ import {
   computeOptionFare,
   formatDateHeader,
   formatDurationCompact,
+  formatPlaceWithCode,
   formatTimeDisplay,
   formatWindowShort,
   parseRouteEndpoints,
@@ -621,11 +622,13 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
     const fallbackDest = isOutbound ? req.destination : req.source;
     const journeyDateRaw = selectedOpt?.journey_date || (isOutbound ? req.departure_date : req.return_date);
     const formattedDate = formatDateHeader(journeyDateRaw);
-    const { originLabel, destinationLabel } = parseRouteEndpoints(
+    const parsedEndpoints = parseRouteEndpoints(
       selectedOpt?.route,
       fallbackOrig,
       fallbackDest
     );
+    const originLabel = formatPlaceWithCode(fallbackOrig, parsedEndpoints.originLabel);
+    const destinationLabel = formatPlaceWithCode(fallbackDest, parsedEndpoints.destinationLabel);
     const fareInfo = computeOptionFare(selectedOpt, req.travelers);
     const optCurrency = selectedOpt?.currency || currency;
     const durText = formatDurationCompact(selectedOpt?.duration_minutes);
@@ -877,21 +880,6 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                 "",
                 ""
               );
-              const formatPlaceWithCode = (raw: string, code: string) => {
-                const clean = raw.trim();
-                const toTitle = (s: string) =>
-                  s.replace(/\b([a-z])/g, (_, c: string) => c.toUpperCase());
-                const parenMatch = clean.match(/^(.+?)\s*\(([A-Za-z0-9]{2,5})\)$/);
-                if (parenMatch) {
-                  return `${toTitle(parenMatch[1].trim())} (${parenMatch[2].toUpperCase()})`;
-                }
-                const titled = toTitle(clean);
-                const cleanCode = code.trim().toUpperCase();
-                if (/^[A-Z0-9]{2,5}$/.test(cleanCode) && clean.toUpperCase() !== cleanCode) {
-                  return `${titled} (${cleanCode})`;
-                }
-                return titled;
-              };
               return (
                 <>
                   <span className="tm-route-headline__origin">
@@ -1460,14 +1448,14 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                     [
                       {
                         leg: "outbound" as const,
-                        heading: `Outbound Options (${req.source} → ${req.destination})`,
+                        heading: `Outbound Options (${formatPlaceWithCode(req.source, parseRouteEndpoints((selectedOutboundOption ?? outboundOptions[0]?.option)?.route, "", "").originLabel)} → ${formatPlaceWithCode(req.destination, parseRouteEndpoints((selectedOutboundOption ?? outboundOptions[0]?.option)?.route, "", "").destinationLabel)})`,
                         items: outboundOptions,
                         selectedIdx: selectedOutboundIdx,
                         onPick: setSelectedOutboundIdx,
                       },
                       {
                         leg: "return" as const,
-                        heading: `Return Options (${req.destination} → ${req.source})`,
+                        heading: `Return Options (${formatPlaceWithCode(req.destination, parseRouteEndpoints((selectedOutboundOption ?? outboundOptions[0]?.option)?.route, "", "").destinationLabel)} → ${formatPlaceWithCode(req.source, parseRouteEndpoints((selectedOutboundOption ?? outboundOptions[0]?.option)?.route, "", "").originLabel)})`,
                         items: returnOptions,
                         selectedIdx: selectedReturnIdx,
                         onPick: setSelectedReturnIdx,

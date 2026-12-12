@@ -48,6 +48,7 @@ import {
 import { Badge, type BadgeVariant } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
+import { formatPlaceWithCode } from "../utils/journeyOverview";
 
 interface DeleteConfirmationTarget {
   trip: SavedTripSummary;
@@ -700,9 +701,11 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
                             <span className="tm-place-pin" aria-hidden="true">
                               <MapPin size={15} />
                             </span>
-                            <span>{trip.source}</span>
+                            <span>{formatPlaceWithCode(trip.source)}</span>
                             <ArrowRight size={15} color="#5B46F6" />
-                            <span className="tm-route-headline__dest">{trip.destination}</span>
+                            <span className="tm-route-headline__dest">
+                              {formatPlaceWithCode(trip.destination)}
+                            </span>
                           </strong>
                           <div className="tm-item-card__badges">
                             <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
@@ -849,7 +852,8 @@ export const SavedTripsPanel: React.FC<SavedTripsPanelProps> = ({
                                       </Badge>
                                     </div>
                                     <div className="tm-item-card__meta">
-                                      {req.source} → {req.destination} · {req.departure_date} to{" "}
+                                      {formatPlaceWithCode(req.source)} →{" "}
+                                      {formatPlaceWithCode(req.destination)} · {req.departure_date} to{" "}
                                       {req.return_date} ·{" "}
                                       {req.total_budget != null
                                         ? `${req.total_budget} ${req.currency}`

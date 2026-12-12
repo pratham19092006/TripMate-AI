@@ -342,6 +342,7 @@ class TripOverviewSummary(BaseModel):
     travel_preferences: List[str] = Field(default_factory=list)
     transport_preference: str
     include_hotel_recommendations: bool
+    must_visit_places: List[str] = Field(default_factory=list)
     highlights: List[str] = Field(default_factory=list)
 
 
@@ -705,6 +706,7 @@ class TripState(TypedDict, total=False):
     travel_preferences: List[str]
     transport_preference: str
     include_hotel_recommendations: bool
+    must_visit_places: List[str]
 
     # Execution & agent tracking (with concurrency-safe reducers)
     completed_steps: Annotated[List[str], _merge_unique_strings]
@@ -750,6 +752,7 @@ class TripStateSnapshot(BaseModel):
     travel_preferences: List[str] = Field(default_factory=list)
     transport_preference: str
     include_hotel_recommendations: bool
+    must_visit_places: List[str] = Field(default_factory=list)
 
     completed_steps: List[str] = Field(default_factory=list)
     pending_steps: List[str] = Field(default_factory=list)

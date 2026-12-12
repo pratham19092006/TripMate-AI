@@ -400,3 +400,47 @@ def test_itinerary_llm_fallback_and_total_failure_graceful_recovery():
     assert "groq_secret_fail" not in serialized
     assert "or_secret_fail" not in serialized
 
+
+def test_itinerary_agent_injects_must_visit_places():
+    state, _ = _make_state(2)
+    state["destination"] = "Jaipur"
+    state["must_visit_places"] = ["Hawa Mahal", "Amber Fort", "Nahargarh Fort"]
+    state["destination_research"] = {
+        "search_status": "completed",
+        "primary_provider": "geoapify",
+        "attractions": [
+            {
+                "place_id": "pl_hawa",
+                "name": "Hawa Mahal",
+                "categories": ["tourism.sights"],
+                "provider_id": "geoapify",
+            }
+        ],
+    }
+
+    agent = ItineraryAgent()
+    out = asyncio.run(agent.execute(state))
+
+    assert out.status == AgentStatus.COMPLETED
+    plan = out.state_updates["itinerary_plan"]
+    all_items = [item for day in plan["days"] for item in day["items"]]
+    titles = [item["title"] for item in all_items]
+
+    # Hawa Mahal was already in verified attractions -> not duplicated
+    assert sum(1 for t in titles if "Hawa Mahal" in t) == 1
+    # User-requested stops missing from Geoapify are guaranteed to appear
+    assert "Amber Fort" in titles
+    assert "Nahargarh Fort" in titles
+
+    amber_item = next(item for item in all_items if item["title"] == "Amber Fort")
+    assert amber_item["is_confirmed"] is False
+    assert amber_item["source_provider"] == "user_custom"
+    assert amber_item["source_place_id"] is None
+    assert amber_item["category"] == "attraction"
+
+    # Chronological order preserved on every day
+    for day in plan["days"]:
+        starts = [item["start_time"] for item in day["items"]]
+        assert starts == sorted(starts)
+
+
