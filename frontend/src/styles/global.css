@@ -172,6 +172,12 @@ select {
   background: #e9e3ff;
 }
 
+.tm-avatar--guest {
+  width: auto;
+  min-width: 34px;
+  padding: 0 12px;
+}
+
 /* Buttons */
 .tm-btn {
   display: inline-flex;

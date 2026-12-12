@@ -22,7 +22,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
 
 function getProfileInitials(profileLabel?: string | null): string {
   const clean = (profileLabel ?? "").trim();
-  if (!clean || clean.startsWith("prof_")) return "TM";
+  if (!clean || clean.startsWith("prof_")) return "Guest";
   const parts = clean.split(/\s+/).filter(Boolean);
   if (parts.length >= 2) {
     return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
@@ -68,7 +68,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="tm-header__actions">
           <button
             type="button"
-            className={`tm-avatar ${isHero ? "tm-avatar--hero" : ""}`}
+            className={`tm-avatar ${initials === "Guest" ? "tm-avatar--guest" : ""} ${isHero ? "tm-avatar--hero" : ""}`}
             onClick={() => handleNav("profile")}
             title={profileLabel ? `Travel Profile: ${profileLabel}` : "Open Travel Profile"}
             aria-label="Open Travel Profile"
