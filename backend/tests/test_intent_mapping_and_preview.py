@@ -103,6 +103,7 @@ def test_1_complete_intent_mapping_and_duration_derivation():
         TravelPreference.BEACHES,
         TravelPreference.LOCAL_FOOD,
     ]
+    assert preview.travel_request.must_visit_places == ["Palolem Beach", "water sports"]
     assert preview.preserved_context.trip_duration_days == 5
     assert preview.preserved_context.accommodation_preferences == ["boutique beach resort"]
     assert preview.preserved_context.constraints == ["direct flights only"]

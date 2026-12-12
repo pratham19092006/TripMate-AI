@@ -219,6 +219,7 @@ async function requestJson<T>(
   options: {
     method?: string;
     body?: unknown;
+    signal?: AbortSignal;
     networkErrorMessage: string;
     fallbackErrorMessage: string;
     invalidShapeMessage: string;
@@ -229,6 +230,7 @@ async function requestJson<T>(
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       method: options.method ?? "GET",
+      signal: options.signal,
       headers:
         options.body !== undefined
           ? {
@@ -237,7 +239,10 @@ async function requestJson<T>(
           : undefined,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
-  } catch {
+  } catch (err) {
+    if ((err instanceof DOMException || err instanceof Error) && err.name === "AbortError") {
+      throw err;
+    }
     throw new TripApiError(options.networkErrorMessage, 0);
   }
 
@@ -295,7 +300,8 @@ export async function fetchTravelFormOptions(): Promise<TravelFormOptionsRespons
 export async function submitTravelPlanRequest(
   payload: TravelPlanRequestPayload,
   profileId?: string | null,
-  useProfileContext = true
+  useProfileContext = true,
+  signal?: AbortSignal
 ): Promise<TravelPlanResponse> {
   const params = new URLSearchParams();
   if (profileId) {
@@ -308,6 +314,7 @@ export async function submitTravelPlanRequest(
   return requestJson<TravelPlanResponse>(`/api/trips/plan${query}`, {
     method: "POST",
     body: payload,
+    signal,
     networkErrorMessage: BACKEND_UNREACHABLE_MSG,
     fallbackErrorMessage: "Unable to process your travel planning request.",
     invalidShapeMessage: "Received an invalid trip response payload from server.",
@@ -356,11 +363,13 @@ export async function extractTravelIntent(
 }
 
 export async function previewTravelIntent(
-  payload: TravelIntentPreviewRequestPayload
+  payload: TravelIntentPreviewRequestPayload,
+  signal?: AbortSignal
 ): Promise<TravelIntentPreviewResponse> {
   return requestJson<TravelIntentPreviewResponse>("/api/trips/intent/preview", {
     method: "POST",
     body: payload,
+    signal,
     networkErrorMessage: BACKEND_UNREACHABLE_MSG,
     fallbackErrorMessage: "Unable to generate structured travel request preview.",
     invalidShapeMessage: "Received an invalid request preview payload from server.",
@@ -369,11 +378,13 @@ export async function previewTravelIntent(
 }
 
 export async function startClarificationSession(
-  payload: ClarificationStartPayload
+  payload: ClarificationStartPayload,
+  signal?: AbortSignal
 ): Promise<ClarificationSessionResponse> {
   return requestJson<ClarificationSessionResponse>("/api/trips/clarification", {
     method: "POST",
     body: payload,
+    signal,
     networkErrorMessage: BACKEND_UNREACHABLE_MSG,
     fallbackErrorMessage: "Unable to start multi-turn clarification session.",
     invalidShapeMessage: "Received an invalid clarification session payload from server.",
@@ -383,13 +394,15 @@ export async function startClarificationSession(
 
 export async function replyClarificationSession(
   sessionId: string,
-  payload: ClarificationReplyPayload
+  payload: ClarificationReplyPayload,
+  signal?: AbortSignal
 ): Promise<ClarificationSessionResponse> {
   return requestJson<ClarificationSessionResponse>(
     `/api/trips/clarification/${encodeURIComponent(sessionId)}/reply`,
     {
       method: "POST",
       body: payload,
+      signal,
       networkErrorMessage: BACKEND_UNREACHABLE_MSG,
       fallbackErrorMessage: "Unable to process your clarification reply.",
       invalidShapeMessage: "Received an invalid clarification reply payload from server.",
@@ -646,14 +659,18 @@ export interface BuddyChatHistoryItem {
   content: string;
 }
 
-export async function sendBuddyChatMessage(payload: {
-  message: string;
-  history: BuddyChatHistoryItem[];
-  profile_id?: string | null;
-}): Promise<{ reply: string; provider_id?: string | null }> {
+export async function sendBuddyChatMessage(
+  payload: {
+    message: string;
+    history: BuddyChatHistoryItem[];
+    profile_id?: string | null;
+  },
+  signal?: AbortSignal
+): Promise<{ reply: string; provider_id?: string | null }> {
   return requestJson<{ reply: string; provider_id?: string | null }>("/api/trips/chat", {
     method: "POST",
     body: payload,
+    signal,
     networkErrorMessage: BACKEND_UNREACHABLE_MSG,
     fallbackErrorMessage: "TripMate Buddy could not reply right now.",
     invalidShapeMessage: "Received an invalid reply from TripMate Buddy.",

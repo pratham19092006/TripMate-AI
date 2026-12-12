@@ -221,7 +221,6 @@ export const TravelProfilePanel: React.FC<TravelProfilePanelProps> = ({
   const [isEditing, setIsEditing] = useState<boolean>(defaultEditing);
 
   // Empty-state inputs
-  const [newDisplayName, setNewDisplayName] = useState("");
   const [customProfileId, setCustomProfileId] = useState("");
   const [loadProfileId, setLoadProfileId] = useState("");
 
@@ -405,19 +404,78 @@ export const TravelProfilePanel: React.FC<TravelProfilePanelProps> = ({
     );
   };
 
+  const validateDraftFields = () => {
+    const localErrors: Record<string, string> = {};
+    const cleanDisplayName = displayName.trim();
+    if (cleanDisplayName && cleanDisplayName.length < 2) {
+      localErrors.display_name = "Display name must contain at least 2 characters.";
+    }
+
+    const parsedMin = budgetMin.trim() === "" ? null : Number(budgetMin);
+    const parsedMax = budgetMax.trim() === "" ? null : Number(budgetMax);
+
+    if (parsedMin !== null && (!Number.isFinite(parsedMin) || parsedMin < 0 || parsedMin > 100_000_000)) {
+      localErrors["budget_range.min_amount"] = "Minimum budget must be between 0 and 100,000,000.";
+    }
+    if (parsedMax !== null && (!Number.isFinite(parsedMax) || parsedMax < 0 || parsedMax > 100_000_000)) {
+      localErrors["budget_range.max_amount"] = "Maximum budget must be between 0 and 100,000,000.";
+    }
+    if (
+      parsedMin !== null &&
+      parsedMax !== null &&
+      Number.isFinite(parsedMin) &&
+      Number.isFinite(parsedMax) &&
+      parsedMax < parsedMin
+    ) {
+      localErrors["budget_range.max_amount"] =
+        "Maximum budget must be greater than or equal to minimum budget.";
+    }
+
+    return { localErrors, cleanDisplayName, parsedMin, parsedMax };
+  };
+
   const handleInitializeProfile = async (event: React.FormEvent) => {
     event.preventDefault();
     setErrorMessage(null);
     setSuccessMessage(null);
+
+    const { localErrors, cleanDisplayName, parsedMin, parsedMax } = validateDraftFields();
+    if (Object.keys(localErrors).length > 0) {
+      setFieldErrors(localErrors);
+      setErrorMessage("Please resolve the highlighted profile validation errors.");
+      return;
+    }
+
     setFieldErrors({});
     setIsBusy(true);
     try {
+      const nextHotelsBool =
+        includeHotelsDefault === "yes" ? true : includeHotelsDefault === "no" ? false : null;
       const created = await createTravelProfile({
         profile_id: customProfileId.trim() || null,
-        display_name: newDisplayName.trim() || null,
+        display_name: cleanDisplayName || null,
+        preferred_travel_types: preferredTravelTypes,
+        preferred_destinations: preferredDestinations,
+        preferred_currency: preferredCurrency === "" ? null : preferredCurrency,
+        budget_range:
+          parsedMin === null && parsedMax === null
+            ? null
+            : { min_amount: parsedMin, max_amount: parsedMax },
+        preferred_transport_modes: preferredTransportModes,
+        accommodation_preferences: {
+          preferred_types: accTypes,
+          preferred_amenities: accAmenities,
+          include_hotel_recommendations: nextHotelsBool,
+          notes: accNotes.trim() || null,
+        },
+        interests_and_activities: interests,
+        dietary_preferences: dietaryPrefs,
+        accessibility_preferences: accessibilityPrefs,
+        preferred_trip_pace: tripPace === "" ? null : tripPace,
+        travel_style: travelStyle === "" ? null : travelStyle,
       });
       onProfileChange(created.profile);
-      setSuccessMessage(`Travel profile '${created.profile.profile_id}' initialized.`);
+      setSuccessMessage(`Travel profile '${created.profile.profile_id}' saved.`);
     } catch (err) {
       if (err instanceof TripApiError) {
         setErrorMessage(err.message);
@@ -462,32 +520,7 @@ export const TravelProfilePanel: React.FC<TravelProfilePanelProps> = ({
 
     setErrorMessage(null);
     setSuccessMessage(null);
-    const localErrors: Record<string, string> = {};
-
-    const cleanDisplayName = displayName.trim();
-    if (cleanDisplayName && cleanDisplayName.length < 2) {
-      localErrors.display_name = "Display name must contain at least 2 characters.";
-    }
-
-    const parsedMin = budgetMin.trim() === "" ? null : Number(budgetMin);
-    const parsedMax = budgetMax.trim() === "" ? null : Number(budgetMax);
-
-    if (parsedMin !== null && (!Number.isFinite(parsedMin) || parsedMin < 0 || parsedMin > 100_000_000)) {
-      localErrors["budget_range.min_amount"] = "Minimum budget must be between 0 and 100,000,000.";
-    }
-    if (parsedMax !== null && (!Number.isFinite(parsedMax) || parsedMax < 0 || parsedMax > 100_000_000)) {
-      localErrors["budget_range.max_amount"] = "Maximum budget must be between 0 and 100,000,000.";
-    }
-    if (
-      parsedMin !== null &&
-      parsedMax !== null &&
-      Number.isFinite(parsedMin) &&
-      Number.isFinite(parsedMax) &&
-      parsedMax < parsedMin
-    ) {
-      localErrors["budget_range.max_amount"] =
-        "Maximum budget must be greater than or equal to minimum budget.";
-    }
+    const { localErrors, cleanDisplayName, parsedMin, parsedMax } = validateDraftFields();
 
     if (Object.keys(localErrors).length > 0) {
       setFieldErrors(localErrors);
@@ -608,6 +641,425 @@ export const TravelProfilePanel: React.FC<TravelProfilePanelProps> = ({
       setIsBusy(false);
     }
   };
+
+  const renderProfileFormSections = (isCreateMode: boolean) => (
+    <>
+      {/* Section 1: Identity, Pace & Travel Style */}
+      <div className="tm-section" style={{ marginTop: isCreateMode ? 0 : 18, paddingTop: isCreateMode ? 0 : 18, borderTop: isCreateMode ? "none" : undefined }}>
+        <div className="tm-section__header">
+          <h4 className="tm-section__title">
+            <User size={16} color="#5B46F6" />
+            Travel Identity, Pace &amp; Style
+          </h4>
+        </div>
+
+        <div className="tm-form-grid">
+          <div className={`tm-field ${isCreateMode ? "" : "tm-field--full"}`}>
+            <label
+              className="tm-label"
+              htmlFor={isCreateMode ? "tm-profile-init-name" : "tm-profile-name"}
+            >
+              Display Name (optional)
+            </label>
+            <input
+              id={isCreateMode ? "tm-profile-init-name" : "tm-profile-name"}
+              type="text"
+              className={`tm-input ${fieldErrors.display_name ? "is-error" : ""}`}
+              placeholder="e.g., Aarav Sharma"
+              value={displayName}
+              onChange={(e) => {
+                setDisplayName(e.target.value);
+                setSuccessMessage(null);
+              }}
+              disabled={isBusy}
+            />
+            {fieldErrors.display_name && (
+              <span className="tm-field-error">{fieldErrors.display_name}</span>
+            )}
+          </div>
+
+          {isCreateMode && (
+            <div className="tm-field">
+              <label className="tm-label" htmlFor="tm-profile-init-id">
+                Custom Profile ID (optional)
+              </label>
+              <input
+                id="tm-profile-init-id"
+                type="text"
+                className={`tm-input ${fieldErrors.profile_id ? "is-error" : ""}`}
+                placeholder="Auto-generated if left blank"
+                value={customProfileId}
+                onChange={(e) => setCustomProfileId(e.target.value)}
+                disabled={isBusy}
+              />
+              {fieldErrors.profile_id && (
+                <span className="tm-field-error">{fieldErrors.profile_id}</span>
+              )}
+            </div>
+          )}
+
+          <div className="tm-field">
+            <label className="tm-label" htmlFor="tm-profile-pace">
+              Preferred Trip Pace
+            </label>
+            <select
+              id="tm-profile-pace"
+              className="tm-select"
+              value={tripPace}
+              onChange={(e) => {
+                setTripPace(e.target.value as TripPace | "");
+                setSuccessMessage(null);
+              }}
+              disabled={isBusy}
+            >
+              <option value="">Unspecified (choose per trip)</option>
+              {options.trip_paces.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="tm-field">
+            <label className="tm-label" htmlFor="tm-profile-style">
+              Travel Style
+            </label>
+            <select
+              id="tm-profile-style"
+              className="tm-select"
+              value={travelStyle}
+              onChange={(e) => {
+                setTravelStyle(e.target.value as TravelStyle | "");
+                setSuccessMessage(null);
+              }}
+              disabled={isBusy}
+            >
+              <option value="">Unspecified (choose per trip)</option>
+              {options.travel_styles.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Section 2: Travel Types & Preferred Destinations */}
+      <div className="tm-section">
+        <div className="tm-section__header">
+          <h4 className="tm-section__title">
+            <Compass size={16} color="#5B46F6" />
+            Preferred Travel Types &amp; Destinations
+          </h4>
+        </div>
+
+        <div className="tm-form-grid">
+          <div className="tm-field tm-field--full">
+            <div className="tm-label">
+              <span>Preferred Travel Types</span>
+              <span style={{ color: "var(--color-text-secondary)", fontWeight: 500 }}>
+                {preferredTravelTypes.length} selected
+              </span>
+            </div>
+            <div className="tm-chip-group" role="group" aria-label="Preferred Travel Types">
+              {options.travel_preferences.map((pref) => {
+                const selected = preferredTravelTypes.includes(pref);
+                return (
+                  <button
+                    key={pref}
+                    type="button"
+                    className={`tm-chip ${selected ? "is-selected" : ""}`}
+                    aria-pressed={selected}
+                    onClick={() => toggleTravelType(pref)}
+                    disabled={isBusy}
+                  >
+                    {pref}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="tm-field tm-field--full">
+            <TagListEditor
+              id="tm-profile-destinations"
+              label="Preferred Destinations"
+              placeholder="Add a destination (e.g., Goa, Kyoto, Lisbon)"
+              items={preferredDestinations}
+              onChange={(next) => {
+                setPreferredDestinations(next);
+                setSuccessMessage(null);
+              }}
+              error={fieldErrors.preferred_destinations}
+              disabled={isBusy}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Section 3: Budget Range & Currency */}
+      <div className="tm-section">
+        <div className="tm-section__header">
+          <h4 className="tm-section__title">
+            <Wallet size={16} color="#5B46F6" />
+            Budget Range &amp; Currency
+          </h4>
+        </div>
+
+        <div className="tm-form-grid">
+          <div className="tm-field">
+            <label className="tm-label" htmlFor="tm-profile-currency">
+              Preferred Currency
+            </label>
+            <select
+              id="tm-profile-currency"
+              className="tm-select"
+              value={preferredCurrency}
+              onChange={(e) => {
+                setPreferredCurrency(e.target.value as CurrencyCode | "");
+                setSuccessMessage(null);
+              }}
+              disabled={isBusy}
+            >
+              <option value="">No saved currency default</option>
+              {options.currencies.map((code) => (
+                <option key={code} value={code}>
+                  {code}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="tm-field">
+            <label className="tm-label" htmlFor="tm-profile-budget-min">
+              Typical Budget Range (optional)
+            </label>
+            <div className="tm-profile-budget-pair">
+              <input
+                id="tm-profile-budget-min"
+                type="number"
+                min={0}
+                step="any"
+                className={`tm-input tabular-nums ${
+                  fieldErrors["budget_range.min_amount"] ? "is-error" : ""
+                }`}
+                placeholder="Min budget"
+                value={budgetMin}
+                onChange={(e) => {
+                  setBudgetMin(e.target.value);
+                  setSuccessMessage(null);
+                }}
+                disabled={isBusy}
+              />
+              <span className="tm-note-text" style={{ margin: 0 }}>
+                to
+              </span>
+              <input
+                id="tm-profile-budget-max"
+                type="number"
+                min={0}
+                step="any"
+                aria-label="Maximum Budget"
+                className={`tm-input tabular-nums ${
+                  fieldErrors["budget_range.max_amount"] ? "is-error" : ""
+                }`}
+                placeholder="Max budget"
+                value={budgetMax}
+                onChange={(e) => {
+                  setBudgetMax(e.target.value);
+                  setSuccessMessage(null);
+                }}
+                disabled={isBusy}
+              />
+            </div>
+            {(fieldErrors["budget_range.min_amount"] ||
+              fieldErrors["budget_range.max_amount"]) && (
+              <span className="tm-field-error">
+                {fieldErrors["budget_range.max_amount"] ??
+                  fieldErrors["budget_range.min_amount"]}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Section 4: Transport & Accommodation */}
+      <div className="tm-section">
+        <div className="tm-section__header">
+          <h4 className="tm-section__title">
+            <TrainFront size={16} color="#5B46F6" />
+            Transport &amp; Accommodation Preferences
+          </h4>
+        </div>
+
+        <div className="tm-form-grid">
+          <div className="tm-field tm-field--full">
+            <div className="tm-label">
+              <span>Preferred Transport Modes</span>
+              <span style={{ color: "var(--color-text-secondary)", fontWeight: 500 }}>
+                {preferredTransportModes.length} selected
+              </span>
+            </div>
+            <div className="tm-chip-group" role="group" aria-label="Preferred Transport Modes">
+              {options.transport_preferences.map((opt) => {
+                const selected = preferredTransportModes.includes(opt.value);
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`tm-chip ${selected ? "is-selected" : ""}`}
+                    aria-pressed={selected}
+                    onClick={() => toggleTransportMode(opt.value)}
+                    disabled={isBusy}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="tm-field">
+            <label className="tm-label" htmlFor="tm-profile-hotels-default">
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <Hotel size={14} color="#5B46F6" /> Hotel Recommendations Default
+              </span>
+            </label>
+            <select
+              id="tm-profile-hotels-default"
+              className="tm-select"
+              value={includeHotelsDefault}
+              onChange={(e) => {
+                setIncludeHotelsDefault(e.target.value as "unset" | "yes" | "no");
+                setSuccessMessage(null);
+              }}
+              disabled={isBusy}
+            >
+              <option value="unset">Unspecified (decide per trip)</option>
+              <option value="yes">Include hotel recommendations by default</option>
+              <option value="no">Skip hotel recommendations by default</option>
+            </select>
+          </div>
+
+          <div className="tm-field">
+            <div className="tm-label">
+              <span>Accommodation Types</span>
+              <span style={{ color: "var(--color-text-secondary)", fontWeight: 500 }}>
+                {accTypes.length} selected
+              </span>
+            </div>
+            <div className="tm-chip-group" role="group" aria-label="Accommodation Types">
+              {SUGGESTED_ACCOMMODATION_TYPES.map((typeLabel) => {
+                const selected = accTypes.includes(typeLabel);
+                return (
+                  <button
+                    key={typeLabel}
+                    type="button"
+                    className={`tm-chip ${selected ? "is-selected" : ""}`}
+                    aria-pressed={selected}
+                    onClick={() => toggleAccommodationType(typeLabel)}
+                    disabled={isBusy}
+                  >
+                    {typeLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="tm-field">
+            <TagListEditor
+              id="tm-profile-amenities"
+              label="Preferred Amenities"
+              placeholder="e.g., Breakfast included, Free Wi-Fi"
+              items={accAmenities}
+              onChange={(next) => {
+                setAccAmenities(next);
+                setSuccessMessage(null);
+              }}
+              disabled={isBusy}
+            />
+          </div>
+
+          <div className="tm-field">
+            <label className="tm-label" htmlFor="tm-profile-acc-notes">
+              Accommodation Notes (optional)
+            </label>
+            <textarea
+              id="tm-profile-acc-notes"
+              className="tm-textarea"
+              rows={2}
+              placeholder="e.g., Quiet neighborhood near transit"
+              value={accNotes}
+              onChange={(e) => {
+                setAccNotes(e.target.value);
+                setSuccessMessage(null);
+              }}
+              disabled={isBusy}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Section 5: Interests, Dietary & Accessibility */}
+      <div className="tm-section">
+        <div className="tm-section__header">
+          <h4 className="tm-section__title">
+            <Heart size={16} color="#5B46F6" />
+            Interests, Dietary &amp; Accessibility (Optional)
+          </h4>
+        </div>
+
+        <div className="tm-form-grid">
+          <div className="tm-field tm-field--full">
+            <TagListEditor
+              id="tm-profile-interests"
+              label="Interests & Activity Categories"
+              placeholder="e.g., Museums, Street food, Hiking"
+              items={interests}
+              onChange={(next) => {
+                setInterests(next);
+                setSuccessMessage(null);
+              }}
+              disabled={isBusy}
+            />
+          </div>
+
+          <div className="tm-field">
+            <TagListEditor
+              id="tm-profile-dietary"
+              label="Dietary Preferences (voluntary)"
+              placeholder="e.g., Vegetarian, Vegan, Halal"
+              items={dietaryPrefs}
+              helperText="Saved only when voluntarily added by you."
+              onChange={(next) => {
+                setDietaryPrefs(next);
+                setSuccessMessage(null);
+              }}
+              disabled={isBusy}
+            />
+          </div>
+
+          <div className="tm-field">
+            <TagListEditor
+              id="tm-profile-accessibility"
+              label="Accessibility Preferences (voluntary)"
+              placeholder="e.g., Step-free access, Minimal walking"
+              items={accessibilityPrefs}
+              helperText="Saved only when voluntarily added by you."
+              onChange={(next) => {
+                setAccessibilityPrefs(next);
+                setSuccessMessage(null);
+              }}
+              disabled={isBusy}
+            />
+          </div>
+        </div>
+      </div>
+    </>
+  );
 
   if (isLoading) {
     return (
@@ -766,45 +1218,13 @@ export const TravelProfilePanel: React.FC<TravelProfilePanelProps> = ({
             </div>
 
             <form onSubmit={handleInitializeProfile} className="tm-profile-init-form" noValidate>
-              <div className="tm-form-grid">
-                <div className="tm-field">
-                  <label className="tm-label" htmlFor="tm-profile-init-name">
-                    Display Name (optional)
-                  </label>
-                  <input
-                    id="tm-profile-init-name"
-                    type="text"
-                    className={`tm-input ${fieldErrors.display_name ? "is-error" : ""}`}
-                    placeholder="e.g., Aarav Sharma"
-                    value={newDisplayName}
-                    onChange={(e) => setNewDisplayName(e.target.value)}
-                    disabled={isBusy}
-                  />
-                  {fieldErrors.display_name && (
-                    <span className="tm-field-error">{fieldErrors.display_name}</span>
-                  )}
-                </div>
+              {renderProfileFormSections(true)}
 
-                <div className="tm-field">
-                  <label className="tm-label" htmlFor="tm-profile-init-id">
-                    Custom Profile ID (optional)
-                  </label>
-                  <input
-                    id="tm-profile-init-id"
-                    type="text"
-                    className={`tm-input ${fieldErrors.profile_id ? "is-error" : ""}`}
-                    placeholder="Auto-generated if left blank"
-                    value={customProfileId}
-                    onChange={(e) => setCustomProfileId(e.target.value)}
-                    disabled={isBusy}
-                  />
-                  {fieldErrors.profile_id && (
-                    <span className="tm-field-error">{fieldErrors.profile_id}</span>
-                  )}
+              <div className="tm-profile-footer" style={{ marginTop: 18 }}>
+                <div className="tm-note-text" style={{ display: "inline-flex", alignItems: "center", gap: 6, margin: 0 }}>
+                  <ShieldCheck size={15} color="#5B46F6" />
+                  <span>Only the details you fill in are saved to your profile.</span>
                 </div>
-              </div>
-
-              <div className="tm-confirm-actions" style={{ marginTop: 16 }}>
                 <Button type="submit" variant="primary" disabled={isBusy}>
                   {isBusy ? (
                     <>
@@ -1051,397 +1471,8 @@ export const TravelProfilePanel: React.FC<TravelProfilePanelProps> = ({
               </div>
             </div>
 
-            {/* Section 1: Identity, Pace & Travel Style */}
-            <div className="tm-section" style={{ marginTop: 18, paddingTop: 18 }}>
-              <div className="tm-section__header">
-                <h4 className="tm-section__title">
-                  <User size={16} color="#5B46F6" />
-                  Travel Identity, Pace &amp; Style
-                </h4>
-              </div>
-
-              <div className="tm-form-grid">
-                <div className="tm-field tm-field--full">
-                  <label className="tm-label" htmlFor="tm-profile-name">
-                    Display Name (optional)
-                  </label>
-                  <input
-                    id="tm-profile-name"
-                    type="text"
-                    className={`tm-input ${fieldErrors.display_name ? "is-error" : ""}`}
-                    placeholder="Optional profile label"
-                    value={displayName}
-                    onChange={(e) => {
-                      setDisplayName(e.target.value);
-                      setSuccessMessage(null);
-                    }}
-                    disabled={isBusy}
-                  />
-                  {fieldErrors.display_name && (
-                    <span className="tm-field-error">{fieldErrors.display_name}</span>
-                  )}
-                </div>
-
-                <div className="tm-field">
-                  <label className="tm-label" htmlFor="tm-profile-pace">
-                    Preferred Trip Pace
-                  </label>
-                  <select
-                    id="tm-profile-pace"
-                    className="tm-select"
-                    value={tripPace}
-                    onChange={(e) => {
-                      setTripPace(e.target.value as TripPace | "");
-                      setSuccessMessage(null);
-                    }}
-                    disabled={isBusy}
-                  >
-                    <option value="">Unspecified (choose per trip)</option>
-                    {options.trip_paces.map((item) => (
-                      <option key={item.value} value={item.value}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="tm-field">
-                  <label className="tm-label" htmlFor="tm-profile-style">
-                    Travel Style
-                  </label>
-                  <select
-                    id="tm-profile-style"
-                    className="tm-select"
-                    value={travelStyle}
-                    onChange={(e) => {
-                      setTravelStyle(e.target.value as TravelStyle | "");
-                      setSuccessMessage(null);
-                    }}
-                    disabled={isBusy}
-                  >
-                    <option value="">Unspecified (choose per trip)</option>
-                    {options.travel_styles.map((item) => (
-                      <option key={item.value} value={item.value}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            {/* Section 2: Travel Types & Preferred Destinations */}
-            <div className="tm-section">
-              <div className="tm-section__header">
-                <h4 className="tm-section__title">
-                  <Compass size={16} color="#5B46F6" />
-                  Preferred Travel Types &amp; Destinations
-                </h4>
-              </div>
-
-              <div className="tm-form-grid">
-                <div className="tm-field tm-field--full">
-                  <div className="tm-label">
-                    <span>Preferred Travel Types</span>
-                    <span style={{ color: "var(--color-text-secondary)", fontWeight: 500 }}>
-                      {preferredTravelTypes.length} selected
-                    </span>
-                  </div>
-                  <div className="tm-chip-group" role="group" aria-label="Preferred Travel Types">
-                    {options.travel_preferences.map((pref) => {
-                      const selected = preferredTravelTypes.includes(pref);
-                      return (
-                        <button
-                          key={pref}
-                          type="button"
-                          className={`tm-chip ${selected ? "is-selected" : ""}`}
-                          aria-pressed={selected}
-                          onClick={() => toggleTravelType(pref)}
-                          disabled={isBusy}
-                        >
-                          {pref}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="tm-field tm-field--full">
-                  <TagListEditor
-                    id="tm-profile-destinations"
-                    label="Preferred Destinations"
-                    placeholder="Add a destination (e.g., Goa, Kyoto, Lisbon)"
-                    items={preferredDestinations}
-                    onChange={(next) => {
-                      setPreferredDestinations(next);
-                      setSuccessMessage(null);
-                    }}
-                    error={fieldErrors.preferred_destinations}
-                    disabled={isBusy}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Section 3: Budget Range & Currency */}
-            <div className="tm-section">
-              <div className="tm-section__header">
-                <h4 className="tm-section__title">
-                  <Wallet size={16} color="#5B46F6" />
-                  Budget Range &amp; Currency
-                </h4>
-              </div>
-
-              <div className="tm-form-grid">
-                <div className="tm-field">
-                  <label className="tm-label" htmlFor="tm-profile-currency">
-                    Preferred Currency
-                  </label>
-                  <select
-                    id="tm-profile-currency"
-                    className="tm-select"
-                    value={preferredCurrency}
-                    onChange={(e) => {
-                      setPreferredCurrency(e.target.value as CurrencyCode | "");
-                      setSuccessMessage(null);
-                    }}
-                    disabled={isBusy}
-                  >
-                    <option value="">No saved currency default</option>
-                    {options.currencies.map((code) => (
-                      <option key={code} value={code}>
-                        {code}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="tm-field">
-                  <label className="tm-label" htmlFor="tm-profile-budget-min">
-                    Typical Budget Range (optional)
-                  </label>
-                  <div className="tm-profile-budget-pair">
-                    <input
-                      id="tm-profile-budget-min"
-                      type="number"
-                      min={0}
-                      step="any"
-                      className={`tm-input tabular-nums ${
-                        fieldErrors["budget_range.min_amount"] ? "is-error" : ""
-                      }`}
-                      placeholder="Min budget"
-                      value={budgetMin}
-                      onChange={(e) => {
-                        setBudgetMin(e.target.value);
-                        setSuccessMessage(null);
-                      }}
-                      disabled={isBusy}
-                    />
-                    <span className="tm-note-text" style={{ margin: 0 }}>
-                      to
-                    </span>
-                    <input
-                      id="tm-profile-budget-max"
-                      type="number"
-                      min={0}
-                      step="any"
-                      aria-label="Maximum Budget"
-                      className={`tm-input tabular-nums ${
-                        fieldErrors["budget_range.max_amount"] ? "is-error" : ""
-                      }`}
-                      placeholder="Max budget"
-                      value={budgetMax}
-                      onChange={(e) => {
-                        setBudgetMax(e.target.value);
-                        setSuccessMessage(null);
-                      }}
-                      disabled={isBusy}
-                    />
-                  </div>
-                  {(fieldErrors["budget_range.min_amount"] ||
-                    fieldErrors["budget_range.max_amount"]) && (
-                    <span className="tm-field-error">
-                      {fieldErrors["budget_range.max_amount"] ??
-                        fieldErrors["budget_range.min_amount"]}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Section 4: Transport & Accommodation */}
-            <div className="tm-section">
-              <div className="tm-section__header">
-                <h4 className="tm-section__title">
-                  <TrainFront size={16} color="#5B46F6" />
-                  Transport &amp; Accommodation Preferences
-                </h4>
-              </div>
-
-              <div className="tm-form-grid">
-                <div className="tm-field tm-field--full">
-                  <div className="tm-label">
-                    <span>Preferred Transport Modes</span>
-                    <span style={{ color: "var(--color-text-secondary)", fontWeight: 500 }}>
-                      {preferredTransportModes.length} selected
-                    </span>
-                  </div>
-                  <div className="tm-chip-group" role="group" aria-label="Preferred Transport Modes">
-                    {options.transport_preferences.map((opt) => {
-                      const selected = preferredTransportModes.includes(opt.value);
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          className={`tm-chip ${selected ? "is-selected" : ""}`}
-                          aria-pressed={selected}
-                          onClick={() => toggleTransportMode(opt.value)}
-                          disabled={isBusy}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="tm-field">
-                  <label className="tm-label" htmlFor="tm-profile-hotels-default">
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                      <Hotel size={14} color="#5B46F6" /> Hotel Recommendations Default
-                    </span>
-                  </label>
-                  <select
-                    id="tm-profile-hotels-default"
-                    className="tm-select"
-                    value={includeHotelsDefault}
-                    onChange={(e) => {
-                      setIncludeHotelsDefault(e.target.value as "unset" | "yes" | "no");
-                      setSuccessMessage(null);
-                    }}
-                    disabled={isBusy}
-                  >
-                    <option value="unset">Unspecified (decide per trip)</option>
-                    <option value="yes">Include hotel recommendations by default</option>
-                    <option value="no">Skip hotel recommendations by default</option>
-                  </select>
-                </div>
-
-                <div className="tm-field">
-                  <div className="tm-label">
-                    <span>Accommodation Types</span>
-                    <span style={{ color: "var(--color-text-secondary)", fontWeight: 500 }}>
-                      {accTypes.length} selected
-                    </span>
-                  </div>
-                  <div className="tm-chip-group" role="group" aria-label="Accommodation Types">
-                    {SUGGESTED_ACCOMMODATION_TYPES.map((typeLabel) => {
-                      const selected = accTypes.includes(typeLabel);
-                      return (
-                        <button
-                          key={typeLabel}
-                          type="button"
-                          className={`tm-chip ${selected ? "is-selected" : ""}`}
-                          aria-pressed={selected}
-                          onClick={() => toggleAccommodationType(typeLabel)}
-                          disabled={isBusy}
-                        >
-                          {typeLabel}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="tm-field">
-                  <TagListEditor
-                    id="tm-profile-amenities"
-                    label="Preferred Amenities"
-                    placeholder="e.g., Breakfast included, Free Wi-Fi"
-                    items={accAmenities}
-                    onChange={(next) => {
-                      setAccAmenities(next);
-                      setSuccessMessage(null);
-                    }}
-                    disabled={isBusy}
-                  />
-                </div>
-
-                <div className="tm-field">
-                  <label className="tm-label" htmlFor="tm-profile-acc-notes">
-                    Accommodation Notes (optional)
-                  </label>
-                  <textarea
-                    id="tm-profile-acc-notes"
-                    className="tm-textarea"
-                    rows={2}
-                    placeholder="e.g., Quiet neighborhood near transit"
-                    value={accNotes}
-                    onChange={(e) => {
-                      setAccNotes(e.target.value);
-                      setSuccessMessage(null);
-                    }}
-                    disabled={isBusy}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Section 5: Interests, Dietary & Accessibility */}
-            <div className="tm-section">
-              <div className="tm-section__header">
-                <h4 className="tm-section__title">
-                  <Heart size={16} color="#5B46F6" />
-                  Interests, Dietary &amp; Accessibility (Optional)
-                </h4>
-              </div>
-
-              <div className="tm-form-grid">
-                <div className="tm-field tm-field--full">
-                  <TagListEditor
-                    id="tm-profile-interests"
-                    label="Interests & Activity Categories"
-                    placeholder="e.g., Museums, Street food, Hiking"
-                    items={interests}
-                    onChange={(next) => {
-                      setInterests(next);
-                      setSuccessMessage(null);
-                    }}
-                    disabled={isBusy}
-                  />
-                </div>
-
-                <div className="tm-field">
-                  <TagListEditor
-                    id="tm-profile-dietary"
-                    label="Dietary Preferences (voluntary)"
-                    placeholder="e.g., Vegetarian, Vegan, Halal"
-                    items={dietaryPrefs}
-                    helperText="Saved only when voluntarily added by you."
-                    onChange={(next) => {
-                      setDietaryPrefs(next);
-                      setSuccessMessage(null);
-                    }}
-                    disabled={isBusy}
-                  />
-                </div>
-
-                <div className="tm-field">
-                  <TagListEditor
-                    id="tm-profile-accessibility"
-                    label="Accessibility Preferences (voluntary)"
-                    placeholder="e.g., Step-free access, Minimal walking"
-                    items={accessibilityPrefs}
-                    helperText="Saved only when voluntarily added by you."
-                    onChange={(next) => {
-                      setAccessibilityPrefs(next);
-                      setSuccessMessage(null);
-                    }}
-                    disabled={isBusy}
-                  />
-                </div>
-              </div>
-            </div>
+            {/* Shared Profile Form Sections */}
+            {renderProfileFormSections(false)}
 
             {/* Footer Save Actions */}
             <div className="tm-profile-footer">

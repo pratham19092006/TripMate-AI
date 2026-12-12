@@ -333,6 +333,11 @@ def map_intent_to_travel_request(
         mapped_fields["include_hotel_recommendations"] = (
             intent.include_hotel_recommendations.value
         )
+    if (
+        intent.interests_and_activities.status == FieldExtractionStatus.EXTRACTED
+        and intent.interests_and_activities.value
+    ):
+        mapped_fields["must_visit_places"] = list(intent.interests_and_activities.value)
 
     preserved_context = PreservedIntentContext(
         trip_duration_days=(

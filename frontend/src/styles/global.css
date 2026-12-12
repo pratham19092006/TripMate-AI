@@ -3958,6 +3958,15 @@ select {
   cursor: not-allowed;
 }
 
+.tm-buddy-input-bar .tm-buddy-stop-btn {
+  background: #0f172a;
+  color: #ffffff;
+}
+
+.tm-buddy-input-bar .tm-buddy-stop-btn:hover {
+  background: #dc2626;
+}
+
 
 /* Full-Width Plan Trip Workspace */
 .tm-planner-layout {

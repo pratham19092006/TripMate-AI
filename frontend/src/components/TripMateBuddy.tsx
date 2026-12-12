@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowRight, Loader2, MessageCircle, Send, Sparkles, X } from "lucide-react";
+import { ArrowRight, Loader2, MessageCircle, Send, Sparkles, Square, X } from "lucide-react";
 import {
   previewTravelIntent,
   replyClarificationSession,
@@ -195,6 +195,7 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
   const [showClosePrompt, setShowClosePrompt] = useState(false);
 
   const endRef = useRef<HTMLDivElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const activeMessages = mode === "general" ? generalMessages : agentMessages;
 
   useEffect(() => {
@@ -231,6 +232,10 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
       travelRequest.travel_preferences && travelRequest.travel_preferences.length > 0
         ? `\n• Interests: ${travelRequest.travel_preferences.join(", ")}`
         : "";
+    const mustVisitText =
+      travelRequest.must_visit_places && travelRequest.must_visit_places.length > 0
+        ? `\n• Must-Visit Places: ${travelRequest.must_visit_places.join(", ")}`
+        : "";
     appendMsg("agent", {
       id: `a-confirm-${Date.now()}`,
       role: "assistant",
@@ -240,13 +245,16 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
         `• Dates: ${travelRequest.departure_date}${travelRequest.return_date ? ` to ${travelRequest.return_date}` : ""}\n` +
         `• Travelers: ${travelRequest.travelers}\n` +
         `• Budget: ${budgetText}\n` +
-        `• Transport: ${travelRequest.transport_preference || "any"}${prefsText}\n\n` +
+        `• Transport: ${travelRequest.transport_preference || "any"}${prefsText}${mustVisitText}\n\n` +
         `Nothing is saved yet. Tell me if you want to change anything, or say "save trip" (or click below) when you're ready to generate & save it.`,
       pendingSaveRequest: travelRequest,
     });
   };
 
-  const generateFromRequest = async (travelRequest: TravelPlanRequestPayload) => {
+  const generateFromRequest = async (
+    travelRequest: TravelPlanRequestPayload,
+    signal?: AbortSignal
+  ) => {
     setPendingTravelRequest(null);
     appendMsg("agent", {
       id: `a-prep-${Date.now()}`,
@@ -257,7 +265,8 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
     const plan = await submitTravelPlanRequest(
       travelRequest,
       activeProfile?.profile_id ?? undefined,
-      true
+      true,
+      signal
     );
     setClarificationSession(null);
     appendMsg("agent", {
@@ -268,17 +277,23 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
     });
   };
 
-  const handleSessionUpdate = async (session: ClarificationSessionResponse) => {
+  const handleSessionUpdate = async (
+    session: ClarificationSessionResponse,
+    signal?: AbortSignal
+  ) => {
     if (session.ready && session.travel_request) {
       presentForConfirmation(session.travel_request);
       return;
     }
 
     if (session.ready) {
-      const preview = await previewTravelIntent({
-        intent: session.accumulated_intent,
-        profile_id: activeProfile?.profile_id ?? undefined,
-      });
+      const preview = await previewTravelIntent(
+        {
+          intent: session.accumulated_intent,
+          profile_id: activeProfile?.profile_id ?? undefined,
+        },
+        signal
+      );
       if (preview.ready && preview.travel_request) {
         presentForConfirmation(preview.travel_request);
         return;
@@ -304,6 +319,18 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
     });
   };
 
+  const handleStopGeneration = () => {
+    if (!isSending) return;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsSending(false);
+    appendMsg(mode, {
+      id: `a-stopped-${Date.now()}`,
+      role: "assistant",
+      content: "Stopped generating. You can edit your message or send a new one.",
+    });
+  };
+
   const handleSend = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const text = input.trim();
@@ -316,6 +343,8 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
       role: "user",
       content: text,
     });
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setIsSending(true);
 
     try {
@@ -324,11 +353,14 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
           role: m.role,
           content: m.content,
         }));
-        const res = await sendBuddyChatMessage({
-          message: text,
-          history,
-          profile_id: activeProfile?.profile_id ?? null,
-        });
+        const res = await sendBuddyChatMessage(
+          {
+            message: text,
+            history,
+            profile_id: activeProfile?.profile_id ?? null,
+          },
+          controller.signal
+        );
         appendMsg("general", {
           id: `g-${Date.now()}`,
           role: "assistant",
@@ -351,11 +383,14 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
             role: m.role,
             content: m.content,
           }));
-          const res = await sendBuddyChatMessage({
-            message: text,
-            history,
-            profile_id: activeProfile?.profile_id ?? null,
-          });
+          const res = await sendBuddyChatMessage(
+            {
+              message: text,
+              history,
+              profile_id: activeProfile?.profile_id ?? null,
+            },
+            controller.signal
+          );
           appendMsg("agent", {
             id: `a-gen-${Date.now()}`,
             role: "assistant",
@@ -363,35 +398,51 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
           });
         } else if (pendingTravelRequest) {
           if (isSaveConfirmation(text)) {
-            await generateFromRequest(pendingTravelRequest);
+            await generateFromRequest(pendingTravelRequest, controller.signal);
           } else {
             const combinedQuery =
               `Current draft trip: from ${pendingTravelRequest.source} to ${pendingTravelRequest.destination}, ` +
               `departure ${pendingTravelRequest.departure_date}` +
               `${pendingTravelRequest.return_date ? `, return ${pendingTravelRequest.return_date}` : ""}, ` +
               `${pendingTravelRequest.travelers} traveler(s), transport ${pendingTravelRequest.transport_preference || "any"}` +
-              `${pendingTravelRequest.total_budget != null ? `, budget ${pendingTravelRequest.total_budget} ${pendingTravelRequest.currency || "INR"}` : ""}. ` +
+              `${pendingTravelRequest.total_budget != null ? `, budget ${pendingTravelRequest.total_budget} ${pendingTravelRequest.currency || "INR"}` : ""}` +
+              `${pendingTravelRequest.travel_preferences?.length ? `, preferences ${pendingTravelRequest.travel_preferences.join(", ")}` : ""}` +
+              `${pendingTravelRequest.must_visit_places?.length ? `, must-visit places ${pendingTravelRequest.must_visit_places.join(", ")}` : ""}. ` +
               `Update requested by user: ${text}`;
-            const updated = await startClarificationSession({
-              query: combinedQuery,
-              profile_id: activeProfile?.profile_id ?? undefined,
-            });
-            await handleSessionUpdate(updated);
+            const updated = await startClarificationSession(
+              {
+                query: combinedQuery,
+                profile_id: activeProfile?.profile_id ?? undefined,
+              },
+              controller.signal
+            );
+            await handleSessionUpdate(updated, controller.signal);
           }
         } else if (clarificationSession && !clarificationSession.ready && !looksLikeFullTripRequest) {
-          const updated = await replyClarificationSession(clarificationSession.session_id, {
-            answer: text,
-          });
-          await handleSessionUpdate(updated);
+          const updated = await replyClarificationSession(
+            clarificationSession.session_id,
+            { answer: text },
+            controller.signal
+          );
+          await handleSessionUpdate(updated, controller.signal);
         } else {
-          const started = await startClarificationSession({
-            query: text,
-            profile_id: activeProfile?.profile_id ?? undefined,
-          });
-          await handleSessionUpdate(started);
+          const started = await startClarificationSession(
+            {
+              query: text,
+              profile_id: activeProfile?.profile_id ?? undefined,
+            },
+            controller.signal
+          );
+          await handleSessionUpdate(started, controller.signal);
         }
       }
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        ((err instanceof DOMException || err instanceof Error) && err.name === "AbortError")
+      ) {
+        return;
+      }
       const msg =
         err instanceof TripApiError
           ? err.message
@@ -402,6 +453,9 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
         content: msg,
       });
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setIsSending(false);
     }
   };
@@ -568,11 +622,22 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
                   : "Describe your trip (e.g. Delhi to Goa, Dec 20)..."
               }
               aria-label="Message TripMate Buddy"
-              disabled={isSending}
             />
-            <button type="submit" disabled={isSending || !input.trim()} aria-label="Send message">
-              <Send size={15} />
-            </button>
+            {isSending ? (
+              <button
+                type="button"
+                className="tm-buddy-stop-btn"
+                onClick={handleStopGeneration}
+                aria-label="Stop generating"
+                title="Stop generating"
+              >
+                <Square size={13} fill="currentColor" />
+              </button>
+            ) : (
+              <button type="submit" disabled={!input.trim()} aria-label="Send message">
+                <Send size={15} />
+              </button>
+            )}
           </form>
         </div>
       )}

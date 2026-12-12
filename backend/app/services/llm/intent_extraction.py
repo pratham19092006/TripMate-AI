@@ -90,7 +90,7 @@ def build_intent_extraction_messages(
         f"- transport_preference (one of: {allowed_transports}; or null)\n"
         "- include_hotel_recommendations (boolean or null)\n"
         f"- travel_preferences (list from: {allowed_prefs}; or null)\n"
-        "- interests_and_activities (list of strings or null)\n"
+        "- interests_and_activities (list of strings or null: include any specific places, landmarks, monuments, or must-visit spots mentioned for the destination, e.g. ['Red Fort', 'India Gate'])\n"
         "- accommodation_preferences (list of strings or null)\n"
         "- constraints (list of strings or null)\n\n"
         f"{ref_line}\n"
