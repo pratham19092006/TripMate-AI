@@ -46,11 +46,13 @@ import {
   availabilityTierForOption,
   classifyAvailabilityStatus,
   computeOptionFare,
+  formatAvailabilityTimestamp,
   formatDateHeader,
   formatDurationCompact,
   formatPlaceWithCode,
   formatTimeDisplay,
   formatWindowShort,
+  getAvailabilityBadgeMeta,
   parseRouteEndpoints,
   pickDefaultSelection,
   recalculateBudgetForSelection,
@@ -772,10 +774,23 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                   );
                 })()}
                 {selectedOpt.travel_class && <Badge variant="muted">{selectedOpt.travel_class}</Badge>}
+                {(selectedOpt.mode.toLowerCase() === "train" || selectedOpt.mode.toLowerCase() === "bus") && (() => {
+                  const availMeta = getAvailabilityBadgeMeta(selectedOpt);
+                  return <Badge variant={availMeta.variant}>{availMeta.label}</Badge>;
+                })()}
               </div>
               <span className="tabular-nums">
-                {durText ? `Duration: ${durText}` : "Schedule times from provider"} •{" "}
-                {selectedOpt.availability_status || `Verified via ${selectedOpt.provider_id}`}
+                {durText ? `Duration: ${durText}` : "Schedule times from provider"}
+                {(selectedOpt.mode.toLowerCase() === "train" || selectedOpt.mode.toLowerCase() === "bus") &&
+                selectedOpt.availability_provider
+                  ? ` • via ${selectedOpt.availability_provider}`
+                  : selectedOpt.mode.toLowerCase() === "flight"
+                  ? ` • via ${selectedOpt.provider_id}`
+                  : ""}
+                {(selectedOpt.mode.toLowerCase() === "train" || selectedOpt.mode.toLowerCase() === "bus") &&
+                formatAvailabilityTimestamp(selectedOpt.availability_checked_at)
+                  ? ` • Checked ${formatAvailabilityTimestamp(selectedOpt.availability_checked_at)}`
+                  : ""}
               </span>
             </div>
           </>
@@ -813,11 +828,16 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                       {cand.carrier_or_operator ? `${cand.carrier_or_operator} • ` : ""}
                       {cand.title}
                     </div>
-                    <div style={{ fontSize: "0.78rem", color: "#64748b" }}>
-                      {formatModeLabel(cand.mode)}
-                      {cand.route ? ` • ${cand.route}` : ""}
-                      {cand.travel_class ? ` • ${cand.travel_class}` : ""}
-                      {cand.availability_status ? ` • ${cand.availability_status}` : ""}
+                    <div style={{ fontSize: "0.78rem", color: "#64748b", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span>
+                        {formatModeLabel(cand.mode)}
+                        {cand.route ? ` • ${cand.route}` : ""}
+                        {cand.travel_class ? ` • ${cand.travel_class}` : ""}
+                      </span>
+                      {(cand.mode.toLowerCase() === "train" || cand.mode.toLowerCase() === "bus") && (() => {
+                        const candAvail = getAvailabilityBadgeMeta(cand);
+                        return <Badge variant={candAvail.variant}>{candAvail.label}</Badge>;
+                      })()}
                     </div>
                   </div>
                   <div className="tabular-nums" style={{ fontSize: "0.82rem", color: "#334155" }}>
@@ -1572,8 +1592,40 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                                   {fareInfo.perPerson != null
                                     ? ` (${formatMoney(fareInfo.perPerson, optCurrency)} / person)`
                                     : ""}
-                                  {opt.availability_status ? ` • ${opt.availability_status}` : ""}
                                 </div>
+
+                                {(opt.mode.toLowerCase() === "train" || opt.mode.toLowerCase() === "bus") && (() => {
+                                  const availMeta = getAvailabilityBadgeMeta(opt);
+                                  const checkedTime = formatAvailabilityTimestamp(opt.availability_checked_at);
+                                  return (
+                                    <div
+                                      className="tm-transport-avail-strip"
+                                      data-testid={`transport-availability-${opt.mode.toLowerCase()}`}
+                                    >
+                                      <div className="tm-transport-avail-strip__left">
+                                        <Badge variant={availMeta.variant}>{availMeta.label}</Badge>
+                                        {typeof opt.available_seats === "number" &&
+                                          typeof opt.total_seats === "number" &&
+                                          opt.total_seats >= opt.available_seats && (
+                                            <span className="tm-transport-avail-strip__meta">
+                                              {opt.total_seats - opt.available_seats} booked/reserved
+                                            </span>
+                                          )}
+                                        {opt.mode.toLowerCase() === "train" && opt.travel_class && (
+                                          <span className="tm-transport-avail-strip__meta">
+                                            Class {opt.travel_class}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="tm-transport-avail-strip__meta">
+                                        {opt.availability_provider && (
+                                          <span>via {opt.availability_provider}</span>
+                                        )}
+                                        {checkedTime && <span>• Checked {checkedTime}</span>}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
 
                                 <div
                                   style={{
@@ -1585,17 +1637,19 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
                                     marginTop: 4,
                                   }}
                                 >
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant={isSelected ? "secondary" : "primary"}
-                                    disabled={isSelected}
-                                    onClick={() => group.onPick(globalIndex)}
-                                  >
-                                    {isSelected
-                                      ? `Active ${group.leg === "outbound" ? "Outbound" : "Return"}`
-                                      : `Select as ${group.leg === "outbound" ? "Outbound" : "Return"}`}
-                                  </Button>
+                                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant={isSelected ? "secondary" : "primary"}
+                                      disabled={isSelected}
+                                      onClick={() => group.onPick(globalIndex)}
+                                    >
+                                      {isSelected
+                                        ? `Active ${group.leg === "outbound" ? "Outbound" : "Return"}`
+                                        : `Select as ${group.leg === "outbound" ? "Outbound" : "Return"}`}
+                                    </Button>
+                                  </div>
 
                                   {opt.external_url && (
                                     <a

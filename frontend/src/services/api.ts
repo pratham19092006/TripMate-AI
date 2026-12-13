@@ -678,3 +678,37 @@ export async function sendBuddyChatMessage(
       isObjectRecord(d) && typeof d.reply === "string",
   });
 }
+
+export interface FlightAvailabilityVerifyResponse {
+  provider_id: string;
+  offer_id?: string | null;
+  availability_status: "AVAILABLE" | "UNAVAILABLE" | "UNKNOWN";
+  is_bookable?: boolean | null;
+  available_seats?: number | null;
+  total_seats?: number | null;
+  total_price?: number | null;
+  currency?: string | null;
+  expires_at?: string | null;
+  checked_at?: string | null;
+}
+
+export async function verifyFlightAvailability(payload: {
+  offer_id?: string | null;
+  origin_iata?: string | null;
+  destination_iata?: string | null;
+  departure_date?: string | null;
+  carrier_code?: string | null;
+  flight_number?: string | null;
+  adults?: number;
+  currency?: string;
+}): Promise<FlightAvailabilityVerifyResponse> {
+  return requestJson<FlightAvailabilityVerifyResponse>("/api/trips/flights/verify", {
+    method: "POST",
+    body: payload,
+    networkErrorMessage: BACKEND_UNREACHABLE_MSG,
+    fallbackErrorMessage: "Unable to verify flight availability.",
+    invalidShapeMessage: "Received an invalid availability verification response.",
+    validator: (d): d is FlightAvailabilityVerifyResponse =>
+      isObjectRecord(d) && typeof d.availability_status === "string",
+  });
+}

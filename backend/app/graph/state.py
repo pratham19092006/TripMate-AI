@@ -370,7 +370,13 @@ class TransportOptionSummary(BaseModel):
     price: Optional[float] = Field(default=None, ge=0)
     fare_basis: Literal["total", "per_person"] = "total"
     currency: Optional[str] = None
+    offer_id: Optional[str] = None
     availability_status: Optional[str] = None
+    availability_provider: Optional[str] = None
+    available_seats: Optional[int] = Field(default=None, ge=0)
+    total_seats: Optional[int] = Field(default=None, ge=0)
+    availability_detail: Optional[str] = None
+    availability_checked_at: Optional[datetime] = None
     external_url: Optional[str] = None
 
     @field_validator("price")

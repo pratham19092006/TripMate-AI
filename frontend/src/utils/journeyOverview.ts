@@ -48,6 +48,81 @@ export function classifyAvailabilityStatus(status?: string | null): Availability
   return "unknown";
 }
 
+export interface AvailabilityBadgeMeta {
+  statusClass: AvailabilityClass;
+  variant: "success" | "error" | "warning" | "muted";
+  label: string;
+}
+
+export function getAvailabilityBadgeMeta(
+  option: Pick<
+    TransportOptionSummary,
+    "availability_status" | "available_seats" | "total_seats" | "availability_detail"
+  >
+): AvailabilityBadgeMeta {
+  const statusClass = classifyAvailabilityStatus(option.availability_status);
+  const seats =
+    typeof option.available_seats === "number" && Number.isFinite(option.available_seats)
+      ? option.available_seats
+      : null;
+  const totalSeats =
+    typeof option.total_seats === "number" &&
+    Number.isFinite(option.total_seats) &&
+    option.total_seats > 0
+      ? option.total_seats
+      : null;
+
+  if (statusClass === "available") {
+    const rawText = (option.availability_status ?? "").trim();
+    const fallbackLabel =
+      seats !== null && totalSeats !== null
+        ? `Available (${seats} / ${totalSeats} seats)`
+        : seats !== null
+        ? `Available (${seats} seat${seats === 1 ? "" : "s"})`
+        : POSITIVE_SEATS_RE.test(rawText)
+        ? rawText
+        : "Available";
+    return {
+      statusClass,
+      variant: "success",
+      label: fallbackLabel,
+    };
+  }
+  if (statusClass === "unavailable") {
+    return {
+      statusClass,
+      variant: "error",
+      label: option.availability_detail?.trim() || "Unavailable / Sold Out",
+    };
+  }
+  if (statusClass === "rac") {
+    return {
+      statusClass,
+      variant: "warning",
+      label: option.availability_detail?.trim() || "RAC",
+    };
+  }
+  if (statusClass === "waitlist") {
+    return {
+      statusClass,
+      variant: "warning",
+      label: option.availability_detail?.trim() || "Waitlist",
+    };
+  }
+  return {
+    statusClass: "unknown",
+    variant: "muted",
+    label: "Unknown",
+  };
+}
+
+export function formatAvailabilityTimestamp(iso?: string | null): string | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
 export function availabilityTierForOption(option: TransportOptionSummary | null | undefined): number {
   if (!option) return 6;
   const validPrice = normalizePositivePrice(option.price);

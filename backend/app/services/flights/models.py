@@ -100,6 +100,22 @@ class FlightSegment(BaseModel):
     aircraft: Optional[str] = None
 
 
+class FlightOfferAvailability(BaseModel):
+    """Live offer refresh/verification result from a commercial flight provider (e.g. Duffel)."""
+
+    provider_id: str = "duffel"
+    offer_id: Optional[str] = None
+    availability_status: str = "UNKNOWN"
+    is_bookable: Optional[bool] = None
+    available_seats: Optional[int] = None
+    total_seats: Optional[int] = None
+    total_price: Optional[float] = None
+    currency: Optional[str] = None
+    expires_at: Optional[str] = None
+    is_live_mode: Optional[bool] = None
+    checked_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
 class FlightOffer(BaseModel):
     """Normalized commercial flight offer with price and itinerary legs."""
 
@@ -113,6 +129,11 @@ class FlightOffer(BaseModel):
     stops: int = 0
     is_live_mode: Optional[bool] = None
     expires_at: Optional[str] = None
+    availability_status: str = "UNKNOWN"
+    availability_provider: Optional[str] = None
+    available_seats: Optional[int] = None
+    total_seats: Optional[int] = None
+    availability_checked_at: Optional[datetime] = None
     segments: List[FlightSegment] = Field(default_factory=list)
     retrieved_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -157,6 +178,7 @@ class FlightScheduleRecord(BaseModel):
     provider_id: str
     capability: FlightCapability
     schedule_key: Optional[str] = None
+    availability_status: str = "UNKNOWN"
     carrier_code: Optional[str] = None
     carrier_name: Optional[str] = None
     flight_number: Optional[str] = None

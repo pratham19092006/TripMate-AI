@@ -2620,7 +2620,7 @@ test("Phase 9.4: transport details, Geoapify discovery stays, budget distinction
   assert.match(transportHtml, /#AI-881/);
   assert.match(transportHtml, /Nonstop/);
   assert.match(transportHtml, /2h 15m/);
-  assert.match(transportHtml, /4 seat\(s\) left/);
+  assert.doesNotMatch(transportHtml, /4 seat\(s\) left/);
   assert.doesNotMatch(transportHtml, /Train 12432/);
 
   // 3. Stays & Places tab renders stars, amenities, verified image & honest Geoapify notice
@@ -3267,3 +3267,72 @@ test("Unpriced flights never show Live Fare badge and trip total equals outbound
   );
   assert.match(overviewHtml, /12,500/);
 });
+
+test("Transport tab renders live availability badges for trains and buses only, never flights", () => {
+  const resp = makeCompleteResponse();
+  if (resp.final_response) {
+    resp.final_response.trip_summary.transport_preference = "any";
+    resp.final_response.transport.options = [
+      {
+        mode: "flight",
+        direction: "outbound",
+        title: "Flight 6E 204",
+        provider_id: "serpapi",
+        data_kind: "live_provider",
+        carrier_or_operator: "IndiGo",
+        service_number: "6E 204",
+        route: "BOM -> DEL",
+        price: 5400,
+        currency: "INR",
+        availability_status: "UNKNOWN",
+      },
+      {
+        mode: "train",
+        direction: "outbound",
+        title: "Train 12951 Rajdhani",
+        provider_id: "railcore",
+        data_kind: "live_provider",
+        carrier_or_operator: "Rajdhani Express",
+        service_number: "12951",
+        travel_class: "3A",
+        route: "MMCT -> NDLS",
+        price: 2200,
+        currency: "INR",
+        availability_status: "RAC",
+        availability_detail: "RAC 12",
+        availability_provider: "railcore",
+        availability_checked_at: "2026-12-13T05:31:00Z",
+      },
+      {
+        mode: "bus",
+        direction: "outbound",
+        title: "Bus IntrCity",
+        provider_id: "apify",
+        data_kind: "live_provider",
+        carrier_or_operator: "IntrCity",
+        route: "BOM -> DEL",
+        price: 1500,
+        currency: "INR",
+        availability_status: "UNKNOWN",
+      },
+    ];
+  }
+
+  const html = renderToStaticMarkup(
+    React.createElement(TripPlanResults, {
+      planResult: resp,
+      initialTab: "transport",
+    })
+  );
+
+  // Train & Bus availability strips rendered; Flight seat availability must NOT be shown
+  assert.match(html, /data-testid="transport-availability-train"/);
+  assert.match(html, /data-testid="transport-availability-bus"/);
+  assert.match(html, /tm-badge--warning">RAC 12/);
+  assert.match(html, /tm-badge--muted">Unknown/);
+  assert.match(html, /via railcore/);
+
+  assert.doesNotMatch(html, /data-testid="transport-availability-flight"/);
+  assert.doesNotMatch(html, /Recheck Availability/);
+});
+

@@ -57,6 +57,14 @@ _CITY_TO_RAIL_STATION: Dict[str, str] = {
     "pune": "PUNE",
     "ahmedabad": "ADI",
     "varanasi": "BSB",
+    "prayagraj": "PRYJ",
+    "allahabad": "PRYJ",
+    "kanpur": "CNB",
+    "ayodhya": "AY",
+    "gorakhpur": "GKP",
+    "mathura": "MTJ",
+    "jhansi": "VGLJ",
+    "gwalior": "GWL",
     "udaipur": "UDZ",
     "amritsar": "ASR",
     "lucknow": "LKO",
@@ -74,6 +82,12 @@ _CITY_TO_RAIL_STATION: Dict[str, str] = {
     "patna": "PNBE",
     "indore": "INDB",
     "nagpur": "NGP",
+    "surat": "ST",
+    "vadodara": "BRC",
+    "ranchi": "RNC",
+    "raipur": "R",
+    "vijayawada": "BZA",
+    "nashik": "NK",
     "guwahati": "GHY",
     "bhubaneswar": "BBS",
     "puri": "PURI",
@@ -172,7 +186,7 @@ class TrainResearchAgent(BaseAgent):
         provider_registry: Optional[ProviderRegistry] = None,
         adapter_factory: Optional[Callable[..., BaseTrainAdapter]] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
-        max_trains_to_enrich: int = 2,
+        max_trains_to_enrich: int = 10,
     ) -> None:
         self._provider_registry = provider_registry
         self._adapter_factory = adapter_factory or get_train_adapter
@@ -359,13 +373,11 @@ class TrainResearchAgent(BaseAgent):
         ) -> tuple[List[TrainAvailabilityRecord], List[TrainFareRecord]]:
             leg_avail: List[TrainAvailabilityRecord] = []
             leg_fares: List[TrainFareRecord] = []
-            max_probe_trains = max(self._max_trains_to_enrich, 6)
+            max_probe_trains = max(self._max_trains_to_enrich, 10)
             found_confirmed_priced = False
 
             for idx, train in enumerate(leg_scheds):
                 if idx >= max_probe_trains:
-                    break
-                if idx >= self._max_trains_to_enrich and found_confirmed_priced:
                     break
 
                 tnum = train.train_number

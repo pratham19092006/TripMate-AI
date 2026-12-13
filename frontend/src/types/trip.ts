@@ -122,7 +122,13 @@ export interface TransportOptionSummary {
   price: number | null;
   fare_basis?: "total" | "per_person";
   currency: string | null;
+  offer_id?: string | null;
   availability_status: string | null;
+  availability_provider?: string | null;
+  available_seats?: number | null;
+  total_seats?: number | null;
+  availability_detail?: string | null;
+  availability_checked_at?: string | null;
   external_url: string | null;
 }
 

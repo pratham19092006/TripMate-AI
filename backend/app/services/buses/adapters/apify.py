@@ -167,7 +167,9 @@ class ApifyBusAdapter(BaseBusAdapter):
                     provider_id=self.provider.provider_id,
                     trip_id=trip_id,
                     seats_available=int(seats_raw),
-                    availability_status="AVAILABLE" if int(seats_raw) > 0 else "SOLD_OUT",
+                    # Scraped listings are not authorized live SeatSeller inventory.
+                    availability_status="UNKNOWN",
+                    is_live_confirmed=False,
                 )
                 if seats_raw is not None
                 else None

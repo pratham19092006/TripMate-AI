@@ -355,7 +355,7 @@ def test_train_research_skips_unavailable_cheaper_trains_to_find_available_train
                     },
                 )
             if path == "/v1/availability/seats":
-                tnum = request.url.params.get("train")
+                tnum = request.url.params.get("train_number") or request.url.params.get("train")
                 cls = request.url.params.get("class")
                 if tnum == "12001":
                     status_payload = {"class": cls, "status": "NOT AVAILABLE", "availability_text": "NOT AVAILABLE"}
@@ -370,7 +370,7 @@ def test_train_research_skips_unavailable_cheaper_trains_to_find_available_train
                     json={"success": True, "data": {"train_number": tnum, "classes": [status_payload]}},
                 )
             if path == "/v1/fares/estimate":
-                tnum = request.url.params.get("train")
+                tnum = request.url.params.get("train_number") or request.url.params.get("train")
                 cls = request.url.params.get("class") or "3A"
                 fare_amt = 650 if tnum == "12001" else (1100 if tnum == "12002" else 2450)
                 return httpx.Response(

@@ -82,6 +82,8 @@ class BusSeatAvailability(BaseModel):
     trip_id: Optional[str] = None
     seats_available: Optional[int] = None
     availability_status: str = "UNKNOWN"
+    is_live_confirmed: bool = False
+    checked_at: Optional[datetime] = None
 
 
 class BusFareRecord(BaseModel):

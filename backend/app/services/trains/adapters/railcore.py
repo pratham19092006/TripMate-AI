@@ -1,4 +1,4 @@
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from app.services.providers.exceptions import (
     ProviderAuthenticationError,
@@ -21,6 +21,21 @@ from app.services.trains.models import (
     TrainScheduleRecord,
     TrainStop,
 )
+
+
+def _normalize_railcore_status(raw_status: Optional[str], avail_text: Optional[str]) -> str:
+    combined = f"{raw_status or ''} {avail_text or ''}".strip().upper()
+    if not combined:
+        return "UNKNOWN"
+    if any(tok in combined for tok in ("NOT_AVAILABLE", "NOT AVAILABLE", "UNAVAILABLE", "REGRET", "SOLD_OUT", "CANCEL")):
+        return "UNAVAILABLE"
+    if "RAC" in combined:
+        return "RAC"
+    if any(tok in combined for tok in ("WAITLIST", "GNWL", "RLWL", "PQWL", "TQWL", "CKWL", "WL")):
+        return "WAITLIST"
+    if any(tok in combined for tok in ("AVAILABLE", "CURR_AVBL", "CNF", "AVL")):
+        return "AVAILABLE"
+    return "UNKNOWN"
 
 
 class RailCoreTrainAdapter(BaseTrainAdapter):
@@ -192,7 +207,7 @@ class RailCoreTrainAdapter(BaseTrainAdapter):
             "GET",
             f"{self.base_url}/availability/seats",
             params={
-                "train": query.train_number,
+                "train_number": query.train_number,
                 "from": query.origin_station,
                 "to": query.destination_station,
                 "date": query.journey_date.isoformat(),
@@ -215,12 +230,12 @@ class RailCoreTrainAdapter(BaseTrainAdapter):
                 TrainAvailabilityRecord(
                     provider_id=self.provider.provider_id,
                     train_number=str(data.get("train_number") or query.train_number),
-                    origin_station=data.get("from") or query.origin_station,
-                    destination_station=data.get("to") or query.destination_station,
-                    journey_date=data.get("date") or query.journey_date.isoformat(),
-                    travel_class=entry.get("class") or data.get("class") or query.travel_class,
+                    origin_station=data.get("from_station_code") or data.get("from") or query.origin_station,
+                    destination_station=data.get("to_station_code") or data.get("to") or query.destination_station,
+                    journey_date=data.get("journey_date") or data.get("date") or query.journey_date.isoformat(),
+                    travel_class=entry.get("class_code") or entry.get("class") or data.get("class_code") or data.get("class") or query.travel_class,
                     quota=data.get("quota") or query.quota,
-                    status=str(entry.get("status", "UNKNOWN")),
+                    status=_normalize_railcore_status(entry.get("status"), entry.get("availability_text")),
                     availability_text=entry.get("availability_text"),
                     available_count=entry.get("available_count"),
                     waitlist_count=entry.get("waitlist_count"),
@@ -237,7 +252,7 @@ class RailCoreTrainAdapter(BaseTrainAdapter):
         self._require_capability(TrainCapability.FARES)
         headers = self._build_headers()
         params: Dict[str, Any] = {
-            "train": query.train_number,
+            "train_number": query.train_number,
             "from": query.origin_station,
             "to": query.destination_station,
             "quota": query.quota,
@@ -257,7 +272,7 @@ class RailCoreTrainAdapter(BaseTrainAdapter):
         if not isinstance(data, dict):
             return []
 
-        breakdown_raw = data.get("fare_breakdown")
+        breakdown_raw = data.get("fares") if data.get("fares") is not None else data.get("fare_breakdown")
         items = (
             breakdown_raw
             if isinstance(breakdown_raw, list)
@@ -265,22 +280,23 @@ class RailCoreTrainAdapter(BaseTrainAdapter):
         )
         records: List[TrainFareRecord] = []
         for item in items:
-            if item.get("total_fare") is None:
+            raw_fare = item.get("total_fare") if item.get("total_fare") is not None else item.get("fare")
+            if raw_fare is None:
                 continue
             records.append(
                 TrainFareRecord(
                     provider_id=self.provider.provider_id,
                     train_number=str(data.get("train_number") or query.train_number),
-                    origin_station=data.get("from") or query.origin_station,
-                    destination_station=data.get("to") or query.destination_station,
-                    travel_class=item.get("class") or query.travel_class,
+                    origin_station=data.get("from_station_code") or data.get("from") or query.origin_station,
+                    destination_station=data.get("to_station_code") or data.get("to") or query.destination_station,
+                    travel_class=item.get("class_code") or item.get("class") or query.travel_class,
                     quota=data.get("quota") or query.quota,
                     base_fare=item.get("base_fare"),
                     reservation_charge=item.get("reservation_charge"),
                     superfast_charge=item.get("superfast_charge"),
                     gst=item.get("gst"),
                     catering_charge=item.get("catering_charge"),
-                    total_fare=float(item["total_fare"]),
+                    total_fare=float(raw_fare),
                 )
             )
         return records

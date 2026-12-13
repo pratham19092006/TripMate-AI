@@ -388,6 +388,39 @@ class FinalResponseAgent(BaseAgent):
             flight_num = first_seg.get("flight_number")
             offer_price = offer.get("total_price")
             has_valid_price = offer_price is not None and float(offer_price) > 0
+            raw_flight_avail = str(offer.get("availability_status") or "").strip().upper()
+            flight_avail_status = (
+                raw_flight_avail
+                if raw_flight_avail in ("AVAILABLE", "UNAVAILABLE", "UNKNOWN")
+                else "UNKNOWN"
+            )
+            flight_avail_provider = (
+                str(offer["availability_provider"])
+                if flight_avail_status != "UNKNOWN" and offer.get("availability_provider")
+                else None
+            )
+            flight_avail_seats = (
+                offer["available_seats"]
+                if isinstance(offer.get("available_seats"), int)
+                and not isinstance(offer.get("available_seats"), bool)
+                else (
+                    offer["seats_remaining"]
+                    if isinstance(offer.get("seats_remaining"), int)
+                    and not isinstance(offer.get("seats_remaining"), bool)
+                    else None
+                )
+            )
+            flight_avail_total_seats = (
+                offer["total_seats"]
+                if isinstance(offer.get("total_seats"), int)
+                and not isinstance(offer.get("total_seats"), bool)
+                else None
+            )
+            flight_avail_checked = (
+                _parse_dt(offer.get("availability_checked_at"))
+                if flight_avail_status != "UNKNOWN"
+                else None
+            )
             options.append(
                 TransportOptionSummary(
                     mode="flight",
@@ -416,11 +449,12 @@ class FinalResponseAgent(BaseAgent):
                     if offer.get("total_price") is not None
                     else None,
                     currency=offer.get("currency"),
-                    availability_status=(
-                        f"{offer['seats_remaining']} seat(s) left"
-                        if isinstance(offer.get("seats_remaining"), int)
-                        else None
-                    ),
+                    offer_id=str(offer["offer_id"]) if offer.get("offer_id") else None,
+                    availability_status=flight_avail_status,
+                    availability_provider=flight_avail_provider,
+                    available_seats=flight_avail_seats,
+                    total_seats=flight_avail_total_seats,
+                    availability_checked_at=flight_avail_checked,
                     external_url=safe_url,
                 )
             )
@@ -470,7 +504,7 @@ class FinalResponseAgent(BaseAgent):
                     arrival_time=sched.get("scheduled_arrival") or sched.get("arrival_time"),
                     departure_timezone=sched.get("departure_timezone"),
                     arrival_timezone=sched.get("arrival_timezone"),
-                    availability_status=sched.get("flight_status"),
+                    availability_status="UNKNOWN",
                 )
             )
         if fr or flights_status in ("skipped", "failed"):
@@ -516,22 +550,49 @@ class FinalResponseAgent(BaseAgent):
             ),
         )
 
+        def _norm_train_avail_status(raw_status: Any, raw_text: Any) -> str:
+            combined = f"{raw_status or ''} {raw_text or ''}".strip().upper()
+            if not combined:
+                return "UNKNOWN"
+            if any(tok in combined for tok in ("NOT_AVAILABLE", "NOT AVAILABLE", "UNAVAILABLE", "REGRET", "SOLD_OUT", "CANCEL")):
+                return "UNAVAILABLE"
+            if "RAC" in combined:
+                return "RAC"
+            if any(tok in combined for tok in ("WAITLIST", "GNWL", "RLWL", "PQWL", "TQWL", "CKWL", "WL")):
+                return "WAITLIST"
+            if any(tok in combined for tok in ("AVAILABLE", "CURR_AVBL", "CNF", "AVL")):
+                return "AVAILABLE"
+            return "UNKNOWN"
+
         def _build_avail_lookup(
             records: List[Mapping[str, Any]],
-        ) -> Tuple[Dict[Tuple[str, str], str], Dict[str, str]]:
-            by_class: Dict[Tuple[str, str], str] = {}
-            by_train: Dict[str, str] = {}
+        ) -> Tuple[Dict[Tuple[str, str], Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+            by_class: Dict[Tuple[str, str], Dict[str, Any]] = {}
+            by_train: Dict[str, Dict[str, Any]] = {}
             for rec in records:
                 tnum_k = str(rec.get("train_number") or "").strip()
-                text_k = rec.get("availability_text") or rec.get("status")
-                if not tnum_k or not text_k:
+                raw_status = rec.get("status")
+                raw_text = rec.get("availability_text")
+                if not tnum_k or (not raw_status and not raw_text):
                     continue
+                norm_status = _norm_train_avail_status(raw_status, raw_text)
+                seats_val = rec.get("available_count")
+                if not isinstance(seats_val, int) or isinstance(seats_val, bool):
+                    seats_val = None
+                entry = {
+                    "status": norm_status,
+                    "detail": str(raw_text).strip() if raw_text else None,
+                    "seats": seats_val,
+                    "provider": str(rec["provider_id"]) if rec.get("provider_id") and norm_status != "UNKNOWN" else None,
+                    "checked_at": _parse_dt(rec.get("last_updated_at") or rec.get("retrieved_at"))
+                    if norm_status != "UNKNOWN"
+                    else None,
+                }
                 tcls_k = str(rec.get("travel_class") or "").strip().upper()
-                text_str = str(text_k)
                 if tcls_k and (tnum_k, tcls_k) not in by_class:
-                    by_class[(tnum_k, tcls_k)] = text_str
+                    by_class[(tnum_k, tcls_k)] = entry
                 if tnum_k not in by_train:
-                    by_train[tnum_k] = text_str
+                    by_train[tnum_k] = entry
             return by_class, by_train
 
         out_avail_cls, out_avail_any = _build_avail_lookup(train_avail)
@@ -557,9 +618,9 @@ class FinalResponseAgent(BaseAgent):
                 route = f"{sched_orig} -> {sched_dest}" if sched_orig and sched_dest else None
                 for fare in matched_fares:
                     tcls = str(fare.get("travel_class") or "").strip().upper()
-                    matched_avail = (
+                    matched_entry = (
                         avail_by_cls.get((tnum, tcls)) if tcls else None
-                    ) or avail_by_train.get(tnum)
+                    ) or avail_by_train.get(tnum) or {}
                     options.append(
                         TransportOptionSummary(
                             mode="train",
@@ -580,7 +641,11 @@ class FinalResponseAgent(BaseAgent):
                             price=float(fare["total_fare"]) if fare.get("total_fare") is not None else None,
                             fare_basis="per_person",
                             currency=fare.get("currency"),
-                            availability_status=matched_avail,
+                            availability_status=matched_entry.get("status") or "UNKNOWN",
+                            availability_provider=matched_entry.get("provider"),
+                            available_seats=matched_entry.get("seats"),
+                            availability_detail=matched_entry.get("detail"),
+                            availability_checked_at=matched_entry.get("checked_at"),
                         )
                     )
             for fare in leg_fares:
@@ -589,9 +654,9 @@ class FinalResponseAgent(BaseAgent):
                     continue
                 prov = str(fare.get("provider_id") or tr.get("primary_provider") or "unknown")
                 tcls = str(fare.get("travel_class") or "").strip().upper()
-                matched_avail = (
+                matched_entry = (
                     avail_by_cls.get((tnum, tcls)) if tcls else None
-                ) or avail_by_train.get(tnum)
+                ) or avail_by_train.get(tnum) or {}
                 options.append(
                     TransportOptionSummary(
                         mode="train",
@@ -606,7 +671,11 @@ class FinalResponseAgent(BaseAgent):
                         price=float(fare["total_fare"]) if fare.get("total_fare") is not None else None,
                         fare_basis="per_person",
                         currency=fare.get("currency"),
-                        availability_status=matched_avail,
+                        availability_status=matched_entry.get("status") or "UNKNOWN",
+                        availability_provider=matched_entry.get("provider"),
+                        available_seats=matched_entry.get("seats"),
+                        availability_detail=matched_entry.get("detail"),
+                        availability_checked_at=matched_entry.get("checked_at"),
                     )
                 )
         if tr or trains_status in ("skipped", "failed"):
@@ -654,14 +723,30 @@ class FinalResponseAgent(BaseAgent):
             dest = sched.get("destination") or def_dest
             safe_url = validate_safe_external_url(trip.get("booking_url"))
             avail_obj = _as_dict(trip.get("availability"))
-            bus_avail = (
-                f"{avail_obj['seats_available']} seat(s)"
-                if isinstance(avail_obj.get("seats_available"), int)
-                else (
-                    str(avail_obj.get("availability_status"))
-                    if avail_obj.get("availability_status")
-                    else None
-                )
+            bus_is_live = avail_obj.get("is_live_confirmed") is True
+            raw_bus_status = str(avail_obj.get("availability_status") or "").strip().upper()
+            if bus_is_live and raw_bus_status in ("AVAILABLE", "UNAVAILABLE", "UNKNOWN"):
+                bus_avail = raw_bus_status
+            elif bus_is_live and raw_bus_status == "SOLD_OUT":
+                bus_avail = "UNAVAILABLE"
+            else:
+                bus_avail = "UNKNOWN"
+            bus_seats = (
+                avail_obj["seats_available"]
+                if bus_is_live
+                and isinstance(avail_obj.get("seats_available"), int)
+                and not isinstance(avail_obj.get("seats_available"), bool)
+                else None
+            )
+            bus_avail_provider = (
+                str(avail_obj.get("provider_id") or prov)
+                if bus_is_live and bus_avail != "UNKNOWN"
+                else None
+            )
+            bus_avail_checked = (
+                _parse_dt(avail_obj.get("checked_at") or trip.get("retrieved_at"))
+                if bus_is_live and bus_avail != "UNKNOWN"
+                else None
             )
             options.append(
                 TransportOptionSummary(
@@ -687,6 +772,9 @@ class FinalResponseAgent(BaseAgent):
                     fare_basis="per_person",
                     currency=fare.get("currency"),
                     availability_status=bus_avail,
+                    availability_provider=bus_avail_provider,
+                    available_seats=bus_seats,
+                    availability_checked_at=bus_avail_checked,
                     external_url=safe_url,
                 )
             )

@@ -267,7 +267,23 @@ def guard_flight_research(raw: Mapping[str, Any]) -> Tuple[Dict[str, Any], Guard
                         )
                     offer_copy[url_key] = safe_url
 
-            # Validate segments without fabricating missing fields
+            for tkey in ("expires_at", "retrieved_at", "availability_checked_at"):
+                if offer_copy.get(tkey) is not None and not is_valid_iso_timestamp(offer_copy[tkey]):
+                    offer_copy[tkey] = None
+                    outcome.warnings.append(
+                        f"Cleared malformed flight offer {tkey} timestamp."
+                    )
+            if offer_copy.get("available_seats") is not None and (
+                isinstance(offer_copy["available_seats"], bool)
+                or not isinstance(offer_copy["available_seats"], int)
+                or offer_copy["available_seats"] < 0
+            ):
+                offer_copy["available_seats"] = None
+            raw_av = str(offer_copy.get("availability_status") or "").strip().upper()
+            if raw_av in ("AVAILABLE", "UNAVAILABLE", "UNKNOWN"):
+                offer_copy["availability_status"] = raw_av
+            elif raw_av:
+                offer_copy["availability_status"] = "UNKNOWN"
             segs = offer_copy.get("segments")
             if isinstance(segs, list):
                 valid_segs: List[Dict[str, Any]] = []
@@ -506,6 +522,14 @@ def guard_bus_research(raw: Mapping[str, Any]) -> Tuple[Dict[str, Any], Guardrai
                 ):
                     outcome.rejected_count += 1
                     continue
+                avail_copy = dict(avail)
+                if avail_copy.get("checked_at") is not None and not is_valid_iso_timestamp(
+                    avail_copy["checked_at"]
+                ):
+                    avail_copy["checked_at"] = None
+                if not avail_copy.get("is_live_confirmed"):
+                    avail_copy["availability_status"] = "UNKNOWN"
+                t_copy["availability"] = avail_copy
 
             if t_copy.get("booking_url") is not None:
                 safe_url = validate_safe_external_url(t_copy["booking_url"])

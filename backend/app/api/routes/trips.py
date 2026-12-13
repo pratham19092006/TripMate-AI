@@ -1044,3 +1044,75 @@ async def buddy_general_chat(payload: BuddyChatRequest) -> BuddyChatResponse:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="TripMate Buddy is temporarily busy. Please try again in a moment.",
         )
+
+
+class FlightVerifyAvailabilityRequest(BaseModel):
+    offer_id: Optional[str] = None
+    origin_iata: Optional[str] = None
+    destination_iata: Optional[str] = None
+    departure_date: Optional[str] = None
+    carrier_code: Optional[str] = None
+    flight_number: Optional[str] = None
+    adults: int = Field(default=1, ge=1, le=9)
+    currency: str = Field(default="INR", min_length=3, max_length=3)
+
+
+@router.post("/flights/verify", status_code=status.HTTP_200_OK)
+async def verify_flight_availability(payload: FlightVerifyAvailabilityRequest):
+    """Recheck live Duffel offer bookability without inferring availability from fares."""
+    from datetime import date as date_cls
+
+    from app.services.flights import get_flight_adapter
+    from app.services.flights.models import FlightOfferAvailability, FlightOfferQuery
+    from app.services.providers.exceptions import ProviderError
+
+    try:
+        duffel = get_flight_adapter("duffel")
+    except ProviderError:
+        return FlightOfferAvailability(
+            provider_id="duffel",
+            offer_id=payload.offer_id,
+            availability_status="UNKNOWN",
+            is_bookable=None,
+        ).model_dump(mode="json")
+
+    try:
+        if payload.offer_id:
+            result = await duffel.verify_offer(payload.offer_id)
+            return result.model_dump(mode="json")
+
+        if payload.origin_iata and payload.destination_iata and payload.departure_date:
+            dep_date = date_cls.fromisoformat(payload.departure_date)
+            offers = await duffel.search_offers(
+                FlightOfferQuery(
+                    origin_iata=payload.origin_iata,
+                    destination_iata=payload.destination_iata,
+                    departure_date=dep_date,
+                    adults=payload.adults,
+                    currency=payload.currency,
+                )
+            )
+            target_carrier = (payload.carrier_code or "").strip().upper()
+            target_num = (payload.flight_number or "").strip().upper()
+            matched = next(
+                (
+                    o
+                    for o in offers
+                    if o.segments
+                    and (not target_carrier or (o.segments[0].carrier_code or "").strip().upper() == target_carrier)
+                    and (not target_num or str(o.segments[0].flight_number or "").strip().upper() == target_num)
+                ),
+                None,
+            )
+            if matched and matched.offer_id:
+                result = await duffel.verify_offer(matched.offer_id)
+                return result.model_dump(mode="json")
+    except ProviderError:
+        pass
+
+    return FlightOfferAvailability(
+        provider_id="duffel",
+        offer_id=payload.offer_id,
+        availability_status="UNKNOWN",
+        is_bookable=None,
+    ).model_dump(mode="json")

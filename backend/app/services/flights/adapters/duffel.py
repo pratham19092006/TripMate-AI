@@ -1,14 +1,28 @@
-from typing import Any, Dict, List
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 
 from app.services.flights.base import BaseFlightAdapter
 from app.services.flights.models import (
     FlightCapability,
     FlightOffer,
+    FlightOfferAvailability,
     FlightOfferQuery,
     FlightSegment,
     ProviderConnectivityResult,
 )
 from app.services.providers.exceptions import ProviderError, ProviderErrorCategory
+
+
+def _is_offer_expired(expires_at: Optional[str], now_utc: datetime) -> bool:
+    if not expires_at or not isinstance(expires_at, str):
+        return False
+    try:
+        parsed = datetime.fromisoformat(expires_at.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed <= now_utc
+    except ValueError:
+        return False
 
 
 class DuffelFlightAdapter(BaseFlightAdapter):
@@ -137,17 +151,132 @@ class DuffelFlightAdapter(BaseFlightAdapter):
                         )
                     )
 
+            checked_at = self._now_utc()
+            expires_at = raw_offer.get("expires_at")
+            expired = _is_offer_expired(expires_at, checked_at)
+            offer_id = raw_offer.get("id")
+            avail_status = (
+                "UNAVAILABLE"
+                if expired
+                else ("AVAILABLE" if offer_id and float(raw_offer.get("total_amount", 0.0)) > 0 else "UNKNOWN")
+            )
             offers.append(
                 FlightOffer(
                     provider_id=self.provider.provider_id,
-                    offer_id=raw_offer.get("id"),
+                    offer_id=offer_id,
                     total_price=float(raw_offer.get("total_amount", 0.0)),
                     currency=str(raw_offer.get("total_currency", query.currency)),
                     stops=max(len(segments) - 1, 0),
                     is_live_mode=live_mode,
-                    expires_at=raw_offer.get("expires_at"),
+                    expires_at=expires_at,
+                    availability_status=avail_status,
+                    availability_provider=self.provider.provider_id if avail_status != "UNKNOWN" else None,
+                    availability_checked_at=checked_at if avail_status != "UNKNOWN" else None,
                     segments=segments,
                 )
             )
         return offers
+
+    async def verify_offer(self, offer_id: str) -> FlightOfferAvailability:
+        """Refresh a Duffel offer via GET /air/offers/{offer_id} to verify live bookability."""
+        self._require_capability(FlightCapability.COMMERCIAL_OFFERS)
+        headers = self._build_headers()
+        checked_at = self._now_utc()
+        try:
+            payload, _, _ = await self._request_json(
+                "GET",
+                f"{self.base_url}/air/offers/{offer_id}",
+                headers=headers,
+            )
+        except ProviderError as exc:
+            if exc.status_code in (404, 410, 422):
+                return FlightOfferAvailability(
+                    provider_id=self.provider.provider_id,
+                    offer_id=offer_id,
+                    availability_status="UNAVAILABLE",
+                    is_bookable=False,
+                    checked_at=checked_at,
+                )
+            raise
+
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return FlightOfferAvailability(
+                provider_id=self.provider.provider_id,
+                offer_id=offer_id,
+                availability_status="UNKNOWN",
+                is_bookable=None,
+                checked_at=checked_at,
+            )
+
+        self.provider.record_verified_success()
+        expires_at = data.get("expires_at")
+        expired = _is_offer_expired(expires_at, checked_at)
+        raw_amount = data.get("total_amount")
+        total_price: Optional[float] = None
+        if raw_amount is not None:
+            try:
+                total_price = float(raw_amount)
+            except (TypeError, ValueError):
+                total_price = None
+
+        is_bookable = bool(data.get("id")) and not expired and (total_price is None or total_price > 0)
+        available_seats: Optional[int] = None
+        total_seats: Optional[int] = None
+        if is_bookable:
+            available_seats, total_seats = await self.fetch_seat_map_counts(str(data.get("id") or offer_id))
+
+        return FlightOfferAvailability(
+            provider_id=self.provider.provider_id,
+            offer_id=str(data.get("id") or offer_id),
+            availability_status="AVAILABLE" if is_bookable else "UNAVAILABLE",
+            is_bookable=is_bookable,
+            available_seats=available_seats,
+            total_seats=total_seats,
+            total_price=total_price,
+            currency=str(data["total_currency"]) if data.get("total_currency") else None,
+            expires_at=expires_at,
+            is_live_mode=data.get("live_mode"),
+            checked_at=checked_at,
+        )
+
+    async def fetch_seat_map_counts(self, offer_id: str) -> tuple[Optional[int], Optional[int]]:
+        """Fetch Duffel seat map for an offer and count (available_seats, total_seats)."""
+        headers = self._build_headers()
+        try:
+            payload, _, _ = await self._request_json(
+                "GET",
+                f"{self.base_url}/air/seat_maps",
+                params={"offer_id": offer_id},
+                headers=headers,
+            )
+        except ProviderError:
+            return None, None
+
+        seat_maps = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(seat_maps, list) or not seat_maps:
+            return None, None
+
+        total_seats = 0
+        available_seats = 0
+        for sm in seat_maps:
+            if not isinstance(sm, dict):
+                continue
+            for cabin in sm.get("cabins") or []:
+                if not isinstance(cabin, dict):
+                    continue
+                for row in cabin.get("rows") or []:
+                    if not isinstance(row, dict):
+                        continue
+                    for section in row.get("sections") or []:
+                        if not isinstance(section, dict):
+                            continue
+                        for el in section.get("elements") or []:
+                            if isinstance(el, dict) and el.get("type") == "seat":
+                                total_seats += 1
+                                if el.get("available_services"):
+                                    available_seats += 1
+        if total_seats <= 0:
+            return None, None
+        return available_seats, total_seats
 
