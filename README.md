@@ -313,3 +313,5 @@ Its persistent profiles, saved trips, clarification sessions, personalised recom
 
 The project emphasises modular agent coordination, structured validation, reliability, and transparent handling of unavailable external data.
 
+Document Link: https://docs.google.com/document/d/1kq4s-aTu5uaNBzlnWBdwYAYztNlqw4L6/edit?usp=sharing&ouid=117702326001442773130&rtpof=true&sd=true
+Video Link: https://drive.google.com/file/d/1NQXjLDx0oAzPJMxCbNqOjBhhzA5KfhqM/view?usp=sharing
