@@ -1,3 +1,8 @@
+
+Document Link: https://docs.google.com/document/d/1kq4s-aTu5uaNBzlnWBdwYAYztNlqw4L6/edit?usp=sharing&ouid=117702326001442773130&rtpof=true&sd=true
+Video Link: https://drive.google.com/file/d/1NQXjLDx0oAzPJMxCbNqOjBhhzA5KfhqM/view?usp=sharing
+
+
 #  TripMate AI
 
 TripMate AI is an end-to-end travel planning, modification, and personalization platform built with a **React + TypeScript + Vite** frontend and a **FastAPI + LangGraph** Python backend backed by persistent **SQLite** storage.
@@ -313,5 +318,3 @@ Its persistent profiles, saved trips, clarification sessions, personalised recom
 
 The project emphasises modular agent coordination, structured validation, reliability, and transparent handling of unavailable external data.
 
-Document Link: https://docs.google.com/document/d/1kq4s-aTu5uaNBzlnWBdwYAYztNlqw4L6/edit?usp=sharing&ouid=117702326001442773130&rtpof=true&sd=true
-Video Link: https://drive.google.com/file/d/1NQXjLDx0oAzPJMxCbNqOjBhhzA5KfhqM/view?usp=sharing
