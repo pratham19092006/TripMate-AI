@@ -13,16 +13,24 @@ from app.services.llm.base import (
     IntentModelOutputError,
     LLMCompletionResult,
     LLMConfigurationError,
+    LLMContextOverflowError,
     LLMProviderAttempt,
     LLMRateLimitError,
     LLMTimeoutError,
     LLMUnavailableError,
+)
+from app.services.llm.context_budget import (
+    ContextBudgetConfig,
+    ContextMessageValidationError,
+    prepare_messages_for_budget,
+    validate_and_copy_messages,
 )
 from app.services.llm.providers import (
     GeminiLLMAdapter,
     GroqLLMAdapter,
     OpenRouterLLMAdapter,
     resolve_cloud_llm_configs,
+    resolve_context_budget_config,
 )
 from app.services.providers.exceptions import (
     ProviderAuthenticationError,
@@ -52,6 +60,7 @@ class LLMGateway:
         provider_registry: Optional[ProviderRegistry] = None,
         transports: Optional[Mapping[str, httpx.AsyncBaseTransport]] = None,
         env_override: Optional[Mapping[str, str]] = None,
+        context_budget_config: Optional[ContextBudgetConfig] = None,
     ) -> None:
         self._provider_registry = provider_registry
         if adapters is not None:
@@ -60,6 +69,7 @@ class LLMGateway:
             self._adapters = None
         self._transports = dict(transports or {})
         self._env_override = env_override
+        self._explicit_context_budget_config = context_budget_config
 
     def _build_default_adapters(self) -> List[BaseLLMProviderAdapter]:
         configs = resolve_cloud_llm_configs(env_override=self._env_override)
@@ -168,7 +178,20 @@ class LLMGateway:
         max_tokens: int = 1200,
     ) -> Tuple[T, LLMCompletionResult]:
         """Invoke configured cloud LLM providers in sequential fallback order until valid output succeeds."""
+        try:
+            validate_and_copy_messages(messages)
+        except ContextMessageValidationError as exc:
+            raise IntentExtractionError(
+                str(exc),
+                status_code=400,
+                category="validation_error",
+                retryable=False,
+            ) from exc
+
         adapters = self._get_adapters()
+        budget_config = self._explicit_context_budget_config or resolve_context_budget_config(
+            env_override=self._env_override
+        )
         attempts: List[LLMProviderAttempt] = []
         errors: List[Tuple[BaseLLMProviderAdapter, IntentExtractionError]] = []
 
@@ -221,10 +244,34 @@ class LLMGateway:
                 )
                 continue
 
+            budget_result = prepare_messages_for_budget(
+                messages,
+                config=budget_config,
+                provider_id=adapter.provider_id,
+                completion_tokens=max_tokens,
+            )
+            if budget_result.overflowed:
+                overflow_msg = (
+                    budget_result.reduction_reason
+                    or f"{adapter.display_name} context budget exceeded."
+                )
+                attempts.append(
+                    LLMProviderAttempt(
+                        provider_id=adapter.provider_id,
+                        model_id=adapter.model_id,
+                        status="skipped",
+                        error_category="context_overflow",
+                        message=overflow_msg,
+                    )
+                )
+                errors.append((adapter, LLMContextOverflowError(overflow_msg)))
+                continue
+
+            prepared_messages = budget_result.to_messages()
             start = time.perf_counter()
             try:
                 raw_content = await adapter.complete_json(
-                    messages,
+                    prepared_messages,
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
@@ -271,7 +318,8 @@ class LLMGateway:
                 )
             )
             fallback_used = idx > 0 and any(
-                a.status == "failed" or a.error_category == "circuit_open"
+                a.status == "failed"
+                or a.error_category in ("circuit_open", "context_overflow")
                 for a in attempts[:-1]
             )
             get_api_metrics().record_llm_outcome(
@@ -298,6 +346,12 @@ class LLMGateway:
                     content=raw_content,
                     fallback_used=fallback_used,
                     attempts=attempts,
+                    context_reduced=budget_result.context_reduced,
+                    original_estimated_tokens=budget_result.original_estimated_tokens,
+                    final_estimated_tokens=budget_result.final_estimated_tokens,
+                    available_input_budget=budget_result.available_input_budget,
+                    reduction_reason=budget_result.reduction_reason,
+                    omitted_content_categories=list(budget_result.omitted_content_categories),
                 ),
             )
 
@@ -318,6 +372,8 @@ class LLMGateway:
             "All configured cloud LLM providers failed (" + "; ".join(summary_parts) + ")."
         ) or "All configured cloud LLM providers failed."
 
+        if categories == {"context_overflow"}:
+            raise LLMContextOverflowError(combined_msg)
         if categories.issubset({"invalid_json", "validation_error"}):
             raise IntentModelOutputError(
                 combined_msg,

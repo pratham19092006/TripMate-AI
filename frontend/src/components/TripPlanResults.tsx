@@ -191,6 +191,19 @@ function transportModeIcon(mode: string): React.ReactNode {
   return <Bus size={15} color="#5B46F6" />;
 }
 
+function extractContextReductionNotice(planResult: TravelPlanResponse): string | null {
+  const finalResp = planResult.final_response;
+  const candidates: string[] = [
+    ...(Array.isArray(planResult.warnings) ? planResult.warnings : []),
+    ...(Array.isArray(finalResp?.warnings) ? finalResp.warnings : []),
+  ];
+  const hasReduction = candidates.some((w) =>
+    /(?:trimmed to fit AI prompt limits|context.*reduced|context.*budget)/i.test(String(w ?? ""))
+  );
+  if (!hasReduction) return null;
+  return "Optional background context was trimmed to fit AI processing limits. Your core route, dates, travelers, and verified quotes were preserved.";
+}
+
 function formatModeLabel(mode: string): string {
   if (mode === "public_transit") return "Local Transit";
   return mode.charAt(0).toUpperCase() + mode.slice(1);
@@ -1011,6 +1024,26 @@ export const TripPlanResults: React.FC<TripPlanResultsProps> = ({
           </div>
         </div>
       )}
+
+      {/* Non-misleading context-reduction notice (only when backend trimmed optional AI context) */}
+      {planResult.status !== "failed" &&
+        (() => {
+          const contextNotice = extractContextReductionNotice(planResult);
+          if (!contextNotice) return null;
+          return (
+            <div
+              className="tm-alert tm-alert--violet"
+              role="status"
+              data-testid="context-reduction-notice"
+              style={{ marginBottom: 14 }}
+            >
+              <Sparkles size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <strong>AI Context Adjusted:</strong> {contextNotice}
+              </div>
+            </div>
+          );
+        })()}
 
       {/* Horizontal Customer Navigation */}
       {finalResp && (

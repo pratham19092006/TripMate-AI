@@ -151,6 +151,7 @@ interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  notice?: string;
   generatedTrip?: TravelPlanResponse;
   pendingSaveRequest?: TravelPlanRequestPayload;
 }
@@ -365,6 +366,9 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
           id: `g-${Date.now()}`,
           role: "assistant",
           content: res.reply,
+          notice: res.warning
+            ? "Optional conversation context was trimmed to fit AI processing limits."
+            : undefined,
         });
       } else {
         const looksLikeFullTripRequest =
@@ -521,6 +525,21 @@ export const TripMateBuddy: React.FC<TripMateBuddyProps> = ({
               <div key={m.id} className={`tm-buddy-msg tm-buddy-msg--${m.role}`}>
                 <div className="tm-buddy-bubble">
                   <p style={{ whiteSpace: "pre-line" }}>{m.content}</p>
+                  {m.notice && (
+                    <div
+                      role="status"
+                      data-testid="buddy-context-notice"
+                      style={{
+                        marginTop: 6,
+                        paddingTop: 6,
+                        borderTop: "1px solid rgba(91, 70, 246, 0.16)",
+                        fontSize: "0.75rem",
+                        color: "#5b46f6",
+                      }}
+                    >
+                      {m.notice}
+                    </div>
+                  )}
                   {m.pendingSaveRequest && pendingTravelRequest && (
                     <button
                       type="button"

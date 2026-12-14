@@ -16,6 +16,10 @@ DEFAULT_OPENROUTER_MODEL_ID = "meta-llama/llama-3.3-70b-instruct"
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_LLM_SAFETY_MARGIN_TOKENS = 512
+DEFAULT_OPENROUTER_CONTEXT_WINDOW = 131_072
+DEFAULT_GEMINI_CONTEXT_WINDOW = 1_048_576
+DEFAULT_GROQ_CONTEXT_WINDOW = 131_072
 
 
 def normalize_origin_url(raw: Optional[str]) -> Optional[str]:
@@ -140,6 +144,18 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(default=30.0, gt=0.0, le=120.0)
     llm_connect_timeout_seconds: float = Field(default=5.0, gt=0.0, le=60.0)
     llm_max_retries: int = Field(default=0, ge=0, le=5)
+    llm_safety_margin_tokens: int = Field(default=DEFAULT_LLM_SAFETY_MARGIN_TOKENS, ge=0, le=50_000)
+    llm_max_input_tokens: Optional[int] = Field(default=None, ge=1)
+    openrouter_context_window: int = Field(default=DEFAULT_OPENROUTER_CONTEXT_WINDOW, ge=1)
+    gemini_context_window: int = Field(default=DEFAULT_GEMINI_CONTEXT_WINDOW, ge=1)
+    groq_context_window: int = Field(default=DEFAULT_GROQ_CONTEXT_WINDOW, ge=1)
+
+    @field_validator("llm_max_input_tokens", mode="before")
+    @classmethod
+    def _empty_max_input_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
     provider_connect_timeout_seconds: float = Field(default=5.0, gt=0.0, le=60.0)
     provider_max_retry_wait_seconds: float = Field(default=5.0, ge=0.0, le=120.0)
     provider_circuit_failure_threshold: int = Field(default=3, ge=1, le=20)

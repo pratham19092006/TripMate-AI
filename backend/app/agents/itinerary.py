@@ -485,7 +485,12 @@ class ItineraryAgent(BaseAgent):
                 temperature=0.2,
                 max_tokens=1600,
             )
-            return parsed, f"llm:{meta.provider_id}", None
+            warn = (
+                "Optional itinerary context was trimmed to fit AI prompt limits; core trip constraints were preserved."
+                if meta.context_reduced
+                else None
+            )
+            return parsed, f"llm:{meta.provider_id}", warn
         except Exception as exc:
             from app.services.llm.base import IntentExtractionError, LLMConfigurationError
 

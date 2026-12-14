@@ -33,6 +33,7 @@ import {
   deleteTravelProfile,
   executeTripModification,
   extractTravelIntent,
+  sendBuddyChatMessage,
   fetchClarificationSession,
   fetchPersonalizedRecommendations,
   fetchProfileClarifications,
@@ -3334,5 +3335,91 @@ test("Transport tab renders live availability badges for trains and buses only, 
 
   assert.doesNotMatch(html, /data-testid="transport-availability-flight"/);
   assert.doesNotMatch(html, /Recheck Availability/);
+});
+
+test("TripPlanResults and chat API handle context-reduction warnings, partial plans, failures, and legacy payloads safely", async () => {
+  // 1. Normal response -> no context-reduction notice
+  const normalResp = makeCompleteResponse();
+  const normalHtml = renderToStaticMarkup(
+    React.createElement(TripPlanResults, { planResult: normalResp })
+  );
+  assert.doesNotMatch(normalHtml, /data-testid="context-reduction-notice"/);
+
+  // 2. Success with context-reduction warning -> renders non-misleading informational notice
+  const reducedResp = makeCompleteResponse();
+  reducedResp.warnings = [
+    "Optional itinerary context was trimmed to fit AI prompt limits; core trip constraints were preserved.",
+  ];
+  const reducedHtml = renderToStaticMarkup(
+    React.createElement(TripPlanResults, { planResult: reducedResp })
+  );
+  assert.match(reducedHtml, /data-testid="context-reduction-notice"/);
+  assert.match(reducedHtml, /Optional background context was trimmed to fit AI processing limits/);
+  assert.doesNotMatch(reducedHtml, /131072|estimated_tokens|openrouter|groq/i);
+
+  // 3. Partial trip data + context warning -> preserves partial status badge and distinguishes notice
+  const partialResp = makeCompleteResponse();
+  partialResp.status = "completed_with_warnings";
+  partialResp.warnings = [
+    "Optional budget context was trimmed to fit AI prompt limits; verified totals were preserved.",
+  ];
+  const partialHtml = renderToStaticMarkup(
+    React.createElement(TripPlanResults, { planResult: partialResp })
+  );
+  assert.match(partialHtml, /Plan Ready/);
+  assert.match(partialHtml, /Some Estimates/);
+  assert.match(partialHtml, /data-testid="context-reduction-notice"/);
+
+  // 4. Failed response -> shows error banner, never shows context-reduction notice as success
+  const failedResp = makeCompleteResponse();
+  failedResp.status = "failed";
+  failedResp.message = "Unable to plan trip.";
+  failedResp.warnings = [
+    "Optional itinerary context was trimmed to fit AI prompt limits; core trip constraints were preserved.",
+  ];
+  const failedHtml = renderToStaticMarkup(
+    React.createElement(TripPlanResults, { planResult: failedResp })
+  );
+  assert.match(failedHtml, /We couldn’t finish building your plan/);
+  assert.doesNotMatch(failedHtml, /data-testid="context-reduction-notice"/);
+
+  // 5. Older response payload missing optional warnings arrays -> renders cleanly
+  const legacyResp = makeCompleteResponse();
+  delete (legacyResp as unknown as Record<string, unknown>).warnings;
+  if (legacyResp.final_response) {
+    delete (legacyResp.final_response as unknown as Record<string, unknown>).warnings;
+  }
+  const legacyHtml = renderToStaticMarkup(
+    React.createElement(TripPlanResults, { planResult: legacyResp })
+  );
+  assert.match(legacyHtml, /Goa \(GOI\)/);
+  assert.doesNotMatch(legacyHtml, /data-testid="context-reduction-notice"/);
+
+  // 6. Chat API with and without optional warning field
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ reply: "Pack light.", provider_id: "openrouter" }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as typeof fetch;
+    const chatNormal = await sendBuddyChatMessage({ message: "Hi", history: [] });
+    assert.equal(chatNormal.reply, "Pack light.");
+    assert.equal(chatNormal.warning, undefined);
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          reply: "Pack light.",
+          provider_id: "openrouter",
+          warning: "History trimmed.",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as typeof fetch;
+    const chatWarn = await sendBuddyChatMessage({ message: "Hi", history: [] });
+    assert.equal(chatWarn.warning, "History trimmed.");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 

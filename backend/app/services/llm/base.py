@@ -24,6 +24,12 @@ class LLMCompletionResult(BaseModel):
     content: str
     fallback_used: bool = False
     attempts: List[LLMProviderAttempt] = Field(default_factory=list)
+    context_reduced: bool = False
+    original_estimated_tokens: Optional[int] = None
+    final_estimated_tokens: Optional[int] = None
+    available_input_budget: Optional[int] = None
+    reduction_reason: Optional[str] = None
+    omitted_content_categories: List[str] = Field(default_factory=list)
 
 
 class IntentExtractionError(Exception):
@@ -91,6 +97,14 @@ class LLMUpstreamError(IntentExtractionError):
     status_code = 502
     category = "upstream_error"
     retryable = True
+
+
+class LLMContextOverflowError(IntentExtractionError):
+    """Raised when prompt exceeds context window or upstream rejects due to context length."""
+
+    status_code = 413
+    category = "context_overflow"
+    retryable = False
 
 
 class IntentModelOutputError(IntentExtractionError):

@@ -9,17 +9,23 @@ from pydantic import BaseModel, Field
 
 from app.core.config import (
     DEFAULT_GEMINI_BASE_URL,
+    DEFAULT_GEMINI_CONTEXT_WINDOW,
     DEFAULT_GEMINI_MODEL_ID,
     DEFAULT_GROQ_BASE_URL,
+    DEFAULT_GROQ_CONTEXT_WINDOW,
     DEFAULT_GROQ_MODEL_ID,
+    DEFAULT_LLM_SAFETY_MARGIN_TOKENS,
     DEFAULT_OPENROUTER_BASE_URL,
+    DEFAULT_OPENROUTER_CONTEXT_WINDOW,
     DEFAULT_OPENROUTER_MODEL_ID,
     ROOT_ENV_PATH,
 )
+from app.services.llm.context_budget import ContextBudgetConfig
 from app.graph.agent_nodes import sanitize_sensitive_text
 from app.services.llm.base import (
     BaseLLMProviderAdapter,
     LLMConfigurationError,
+    LLMContextOverflowError,
     LLMRateLimitError,
     LLMTimeoutError,
     LLMUnavailableError,
@@ -36,6 +42,27 @@ from app.services.providers.resilience import (
     compute_retry_delay_seconds,
     parse_retry_after_seconds,
 )
+
+
+_CONTEXT_OVERFLOW_MARKERS = (
+    "context_length_exceeded",
+    "maximum context length",
+    "context window",
+    "too many tokens",
+    "reduce the length",
+    "token limit",
+    "prompt is too long",
+    "request too large",
+)
+
+
+def _is_context_overflow_response(response: httpx.Response) -> bool:
+    if response.status_code == 413:
+        return True
+    if response.status_code == 400:
+        body_lower = (response.text or "").lower()
+        return any(marker in body_lower for marker in _CONTEXT_OVERFLOW_MARKERS)
+    return False
 
 
 class LLMProviderConfig(BaseModel):
@@ -88,6 +115,11 @@ def _load_merged_env(env_override: Optional[Mapping[str, str]] = None) -> Dict[s
         "PROVIDER_GEMINI_ENABLED",
         "PROVIDER_GROQ_ENABLED",
         "PROVIDER_OPENROUTER_ENABLED",
+        "LLM_SAFETY_MARGIN_TOKENS",
+        "LLM_MAX_INPUT_TOKENS",
+        "OPENROUTER_CONTEXT_WINDOW",
+        "GEMINI_CONTEXT_WINDOW",
+        "GROQ_CONTEXT_WINDOW",
     )
     for key in tracked_keys:
         if key in os.environ:
@@ -97,6 +129,71 @@ def _load_merged_env(env_override: Optional[Mapping[str, str]] = None) -> Dict[s
             else:
                 env_map[key] = raw.strip()
     return env_map
+
+
+def _parse_int_setting(
+    env_map: Mapping[str, str],
+    key: str,
+    default: Optional[int],
+    *,
+    min_value: int,
+) -> Optional[int]:
+    raw = env_map.get(key)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        parsed = int(str(raw).strip())
+    except ValueError as exc:
+        raise LLMConfigurationError(f"{key} must be a valid integer.") from exc
+    if parsed < min_value:
+        raise LLMConfigurationError(f"{key} must be >= {min_value}.")
+    return parsed
+
+
+def resolve_context_budget_config(
+    env_override: Optional[Mapping[str, str]] = None,
+) -> ContextBudgetConfig:
+    """Resolve ContextBudgetConfig from environment using the shared LLM env loader."""
+    env_map = _load_merged_env(env_override)
+    safety_margin = _parse_int_setting(
+        env_map,
+        "LLM_SAFETY_MARGIN_TOKENS",
+        DEFAULT_LLM_SAFETY_MARGIN_TOKENS,
+        min_value=0,
+    )
+    max_input_cap = _parse_int_setting(
+        env_map,
+        "LLM_MAX_INPUT_TOKENS",
+        None,
+        min_value=1,
+    )
+    openrouter_win = _parse_int_setting(
+        env_map,
+        "OPENROUTER_CONTEXT_WINDOW",
+        DEFAULT_OPENROUTER_CONTEXT_WINDOW,
+        min_value=1,
+    )
+    gemini_win = _parse_int_setting(
+        env_map,
+        "GEMINI_CONTEXT_WINDOW",
+        DEFAULT_GEMINI_CONTEXT_WINDOW,
+        min_value=1,
+    )
+    groq_win = _parse_int_setting(
+        env_map,
+        "GROQ_CONTEXT_WINDOW",
+        DEFAULT_GROQ_CONTEXT_WINDOW,
+        min_value=1,
+    )
+    return ContextBudgetConfig(
+        safety_margin_tokens=safety_margin if safety_margin is not None else DEFAULT_LLM_SAFETY_MARGIN_TOKENS,
+        max_input_tokens_cap=max_input_cap,
+        provider_context_windows={
+            "openrouter": openrouter_win if openrouter_win is not None else DEFAULT_OPENROUTER_CONTEXT_WINDOW,
+            "gemini": gemini_win if gemini_win is not None else DEFAULT_GEMINI_CONTEXT_WINDOW,
+            "groq": groq_win if groq_win is not None else DEFAULT_GROQ_CONTEXT_WINDOW,
+        },
+    )
 
 
 def resolve_cloud_llm_configs(
@@ -326,6 +423,10 @@ class _BaseCloudAdapter(BaseLLMProviderAdapter):
                         continue
                     raise err
                 if response.status_code >= 400:
+                    if _is_context_overflow_response(response):
+                        raise LLMContextOverflowError(
+                            f"{self.display_name} rejected request due to context length (HTTP {response.status_code})."
+                        )
                     raise LLMUpstreamError(
                         f"{self.display_name} rejected the request (HTTP {response.status_code}).",
                         retryable=False,

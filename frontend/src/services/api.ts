@@ -666,17 +666,20 @@ export async function sendBuddyChatMessage(
     profile_id?: string | null;
   },
   signal?: AbortSignal
-): Promise<{ reply: string; provider_id?: string | null }> {
-  return requestJson<{ reply: string; provider_id?: string | null }>("/api/trips/chat", {
-    method: "POST",
-    body: payload,
-    signal,
-    networkErrorMessage: BACKEND_UNREACHABLE_MSG,
-    fallbackErrorMessage: "TripMate Buddy could not reply right now.",
-    invalidShapeMessage: "Received an invalid reply from TripMate Buddy.",
-    validator: (d): d is { reply: string; provider_id?: string | null } =>
-      isObjectRecord(d) && typeof d.reply === "string",
-  });
+): Promise<{ reply: string; provider_id?: string | null; warning?: string | null }> {
+  return requestJson<{ reply: string; provider_id?: string | null; warning?: string | null }>(
+    "/api/trips/chat",
+    {
+      method: "POST",
+      body: payload,
+      signal,
+      networkErrorMessage: BACKEND_UNREACHABLE_MSG,
+      fallbackErrorMessage: "TripMate Buddy could not reply right now.",
+      invalidShapeMessage: "Received an invalid reply from TripMate Buddy.",
+      validator: (d): d is { reply: string; provider_id?: string | null; warning?: string | null } =>
+        isObjectRecord(d) && typeof d.reply === "string",
+    }
+  );
 }
 
 export interface FlightAvailabilityVerifyResponse {
